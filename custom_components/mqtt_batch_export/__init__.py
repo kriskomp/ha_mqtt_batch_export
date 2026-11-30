@@ -1,4 +1,4 @@
-"""MQTT Batch Export: one-way export of selected sensors to a remote MQTT broker."""
+"""MQTT Batch Export: one-way export of selected entities to a remote MQTT broker."""
 from __future__ import annotations
 
 import json
@@ -31,6 +31,7 @@ _LOGGER = logging.getLogger(__name__)
 DOMAIN = "mqtt_batch_export"
 CONFIG_FILE = "mqtt_batch_export.yaml"
 CONFIG_SCHEMA = cv.empty_config_schema(DOMAIN)
+DOMAINS = ("sensor", "select", "input_number")  # all appear as read-only sensors on the receiver
 
 FILE_SCHEMA = vol.Schema(
     {
@@ -95,7 +96,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 
 
 class Exporter:
-    """Publishes state of listed sensors as <alias>/<entity_id> (retained)."""
+    """Publishes state of listed entities as <alias>/<entity_id> (retained)."""
 
     def __init__(self, hass: HomeAssistant, cfg: dict, version: str) -> None:
         self.hass = hass
@@ -116,8 +117,8 @@ class Exporter:
         self.by_interval: dict[int, list[str]] = defaultdict(list)
         for group in cfg["groups"].values():
             for ent in group["entities"]:
-                if not ent.startswith("sensor."):
-                    _LOGGER.warning("Skipping %s: only sensor.* is exported for now", ent)
+                if ent.split(".", 1)[0] not in DOMAINS:
+                    _LOGGER.warning("Skipping %s: only %s are exported", ent, ", ".join(DOMAINS))
                     continue
                 if ent in self.interval_of:
                     continue
@@ -221,7 +222,8 @@ class Exporter:
 
     def _publish_discovery(self, ent: str, st) -> None:
         a = st.attributes
-        obj = ent.split(".", 1)[1]
+        domain, obj = ent.split(".", 1)
+        node = f"{self.alias}_{obj}" if domain == "sensor" else f"{self.alias}_{domain}_{obj}"
         cfg = {
             "name": a.get("friendly_name") or ent,
             "unique_id": f"{self.alias}_{ent}",
@@ -232,10 +234,13 @@ class Exporter:
         for key in ("unit_of_measurement", "device_class", "state_class"):
             if a.get(key):
                 cfg[key] = a[key]
-        if a.get("device_class") == "enum" and a.get("options"):
+        if domain == "select" and a.get("options"):
+            cfg["device_class"] = "enum"
+            cfg["options"] = list(a["options"])
+        elif a.get("device_class") == "enum" and a.get("options"):
             cfg["options"] = list(a["options"])
         self.client.publish(
-            f"{self.prefix}/sensor/{self.alias}_{obj}/config",
+            f"{self.prefix}/sensor/{node}/config",
             json.dumps(cfg),
             qos=1,
             retain=True,

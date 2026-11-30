@@ -1,6 +1,6 @@
 # MQTT Batch Export
 
-Home Assistant custom integration: one-way export of selected `sensor.*` entities to a remote MQTT broker (e.g. a second HA instance). State is sent 1:1 to `<alias>/<entity_id>` (retained), with MQTT Discovery so the entities appear on the receiving HA automatically. Entities are grouped; each group has its own interval and only changed values are sent. `unknown`/`unavailable` are not sent.
+Home Assistant custom integration: one-way export of selected `sensor.*`, `select.*` and `input_number.*` entities to a remote MQTT broker (e.g. a second HA instance). State is sent 1:1 to `<alias>/<entity_id>` (retained), with MQTT Discovery so the entities appear on the receiving HA automatically. Entities are grouped; each group has its own interval and only changed values are sent. `unknown`/`unavailable` are not sent.
 
 ## Setup
 
@@ -23,4 +23,6 @@ groups:
 ```
 `sw_version` of the device is the integration version. Restart HA after changing the file.
 
-Not yet: other domains than `sensor`, attributes, availability/heartbeat, tests.
+`select` and `input_number` are read-only on the receiver (shown as `sensor`; `select` as enum with its options).
+
+Not yet: writing back (commands), other domains, attributes, availability/heartbeat, tests.
