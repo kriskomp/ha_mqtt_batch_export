@@ -1,5 +1,8 @@
 # Changelog
 
+## 2026.11.30.1
+- Export `select.*` (as enum sensor with options) and `input_number.*` (as sensor with unit), read-only.
+
 ## 2026.11.17.1
 - Brand icon (`brand/icon.png`) and repo topics for HACS validation.
 
