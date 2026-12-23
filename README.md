@@ -1,8 +1,15 @@
 # MQTT Batch Export
 
-Home Assistant custom integration: one-way export of selected `sensor.*`, `select.*` and `input_number.*` entities to a remote MQTT broker (e.g. a second HA instance). State is sent 1:1 to `<alias>/<entity_id>` (retained), with MQTT Discovery so the entities appear on the receiving HA automatically. Entities are grouped; each group has its own interval and only changed values are sent. `unknown`/`unavailable` are not sent.
+Home Assistant custom integration: one-way export of selected `sensor.*`, `select.*` and `input_number.*` entities to a remote MQTT broker (e.g. a second HA instance). State is sent 1:1 to `<alias>/<entity_id>` (retained), with MQTT Discovery so the entities appear on the receiving HA automatically. Entities are grouped; each group has its own interval and only changed values are sent, also after a lost connection. `unknown`/`unavailable` are not sent.
 
-## Setup
+## Installation
+
+1. [![Open your Home Assistant instance and open this repository in HACS.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=kriskomp&repository=ha_mqtt_batch_export&category=integration) → *Download*, then restart Home Assistant.
+2. [![Open your Home Assistant instance and start setting up MQTT Batch Export.](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=mqtt_batch_export)
+
+Install it on the *sending* HA only; the receiving one needs just the MQTT integration. Requires [HACS](https://hacs.xyz). Without it, copy `custom_components/mqtt_batch_export` to `/config/custom_components/`.
+
+## Configuration
 
 `configuration.yaml` (only if you do not use the GUI, see below):
 ```yaml
@@ -36,6 +43,8 @@ sources:
 
 The `mqtt_batch_export:` line in `configuration.yaml` is not needed with the GUI. If present, it exports the sources of the file that have no service; a source with a service follows the service (disabled = not exported).
 
+**Removing and connection state:** an entity removed from the file is deleted from the broker and from the receiving HA. Moving it to another group, disabling the service, an invalid file or a removed/renamed source delete nothing. `binary_sensor.<alias>_connection` on the receiving HA shows whether the source is connected (topic `mqtt_batch_export/<alias>/status`, outside `<alias>/#`); the entities keep their last value.
+
 **Problems** (invalid file, alias missing in the file, login rejected, no connection for 5 minutes) are shown in Settings → Repairs and disappear when solved.
 
-Not yet: changing the alias in GUI, writing back (commands), other domains, attributes, availability on the receiving HA, removing deleted entities from the broker.
+Not yet: changing the alias in GUI, writing back (commands), other domains, attributes.

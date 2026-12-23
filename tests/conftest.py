@@ -46,15 +46,21 @@ class FakeClient:
     instances: list[FakeClient] = []
     codes: dict[str, int | None] = {}
 
-    def __init__(self, _api, client_id) -> None:
+    def __init__(self, _api, client_id, clean_session) -> None:
         self.client_id = client_id
         self.published: list[tuple[str, str]] = []
         self.running = False
         self.login = None
+        self.will = None
+        self.ack = True
+        self.mid = 0
         FakeClient.instances.append(self)
 
     def username_pw_set(self, username, password):
         self.login = (username, password)
+
+    def will_set(self, topic, payload, qos, retain):
+        self.will = (topic, payload)
 
     def tls_set(self): ...
     def reconnect_delay_set(self, **_): ...
@@ -71,9 +77,10 @@ class FakeClient:
         self.running = True
         self.answer(self.codes.get(self.host, 0))
 
-    def answer(self, code):
+    def answer(self, code, session_present=False):
         if code is not None:
-            self.on_connect(self, None, None, SimpleNamespace(is_failure=code > 0, value=code))
+            flags = SimpleNamespace(session_present=session_present)
+            self.on_connect(self, None, flags, SimpleNamespace(is_failure=code > 0, value=code))
 
     def disconnect(self): ...
 
@@ -82,6 +89,16 @@ class FakeClient:
 
     def publish(self, topic, payload, qos, retain):
         self.published.append((topic, payload))
+        self.mid += 1
+        mid = self.mid
+        if self.ack:
+            self.on_publish(self, None, mid)
+        return SimpleNamespace(mid=mid, wait_for_publish=lambda _timeout: None)
+
+    def take(self) -> list[tuple[str, str]]:
+        """What was published since the last call."""
+        new, self.published = self.published, []
+        return new
 
 
 @pytest.fixture(scope="session")
