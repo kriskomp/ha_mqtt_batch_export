@@ -4,6 +4,7 @@ File layout: top-level keys describe the main source (as always); an optional
 `sources:` list holds additional brokers. A source is found by its alias."""
 from __future__ import annotations
 
+import copy
 import os
 import re
 from collections.abc import Callable
@@ -64,6 +65,44 @@ def flow_list(items: list[str]) -> CommentedSeq:
     if len(", ".join(items)) <= FLOW_MAX:
         seq.fa.set_flow_style()
     return seq
+
+
+def set_entities(group: CommentedMap, items: list[str]) -> None:
+    """Change the entity list in place, so only added/removed lines differ and comments stay."""
+    seq = group.get("entities")
+    if not isinstance(seq, CommentedSeq) or seq.fa.flow_style():
+        if list(seq or []) != items:
+            group["entities"] = flow_list(items)
+        return
+    if list(seq) == items:
+        return
+    kept = [e for e in seq if e in items]
+    # Blank lines/comments after the list hang on its last item: keep them after the new last one.
+    tail = None
+    token = (seq.ca.items.get(len(seq) - 1) or [None])[0]
+    if token is not None:
+        head, _, rest = token.value.partition("\n")
+        if rest:
+            tail = copy.copy(token)
+            tail.value = "\n" + rest
+            if head.strip():
+                token.value = head + "\n"
+            else:
+                del seq.ca.items[len(seq) - 1]
+    if not kept or items[: len(kept)] != kept:  # reordered: rewrite, still one per line
+        group["entities"] = seq = CommentedSeq(items)
+    else:
+        for i in reversed(range(len(seq))):
+            if seq[i] not in items:
+                seq.ca.items.pop(i, None)
+                del seq[i]
+        seq.extend(items[len(kept) :])
+    if tail is not None:
+        last = seq.ca.items.get(len(seq) - 1)
+        if last and last[0] is not None:
+            last[0].value = last[0].value.rstrip("\n") + tail.value
+        else:
+            seq.ca.items[len(seq) - 1] = [tail, None]
 
 
 def _nodes(data) -> list:

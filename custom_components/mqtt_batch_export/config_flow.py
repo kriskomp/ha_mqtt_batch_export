@@ -231,7 +231,7 @@ class OptionsFlow(config_entries.OptionsFlow):
             def change(data):
                 g = data["groups"][name]
                 g["interval"] = int(user_input["interval"])
-                g["entities"] = file_edit.flow_list(user_input["entities"])
+                file_edit.set_entities(g, user_input["entities"])
 
             await self._save(change)
             return await self.async_step_init()
