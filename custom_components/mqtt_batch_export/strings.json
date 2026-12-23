@@ -10,14 +10,15 @@
       },
       "new": {
         "title": "New broker",
-        "description": "Added to mqtt_batch_export.yaml; the password goes to secrets.yaml.",
+        "description": "Added to {file}; the password goes to secrets.yaml. The connection is tested before saving.",
         "data": {
           "alias": "Source alias",
           "host": "Broker host",
           "port": "Port",
           "username": "Username",
+          "password": "Password",
           "tls": "TLS",
-          "password": "Password"
+          "force": "Save anyway"
         }
       },
       "adopt": {
@@ -28,12 +29,18 @@
       }
     },
     "abort": {
-      "already_configured": "Already configured"
+      "already_configured": "Already configured",
+      "file_invalid": "Fix {file} first: {error}"
     },
     "error": {
       "bad_alias": "Use lowercase letters, digits and _",
       "password_required": "Enter the password",
-      "alias_exists": "This alias is already in the file"
+      "alias_exists": "This alias is already in the file",
+      "cannot_connect": "The broker does not respond. Check the address and port, or tick “Save anyway”.",
+      "auth_failed": "The broker rejected the username or password. Correct them, or tick “Save anyway”.",
+      "file_invalid": "Not saved, the file would be invalid: {error}",
+      "secrets_invalid": "Not saved, fix secrets.yaml first: {error}",
+      "bad_value": "Invalid value"
     }
   },
   "options": {
@@ -43,10 +50,10 @@
         "menu_options": {
           "add_group": "Add group",
           "edit_group": "Edit group",
-          "remove_group": "Remove groups",
+          "remove_group": "Remove group",
           "device": "Device info",
-          "done": "Done",
-          "password": "Broker password"
+          "broker": "Broker connection",
+          "done": "Done"
         }
       },
       "add_group": {
@@ -87,11 +94,16 @@
           "back": "← Back (don't save)"
         }
       },
-      "password": {
-        "title": "Broker password",
-        "description": "Saved to secrets.yaml (the YAML keeps a `!secret` reference).",
+      "broker": {
+        "title": "Broker connection",
+        "description": "Leave the password empty to keep the current one. A new one is written to secrets.yaml under the key the file already uses. The connection is tested before saving.",
         "data": {
+          "host": "Broker host",
+          "port": "Port",
+          "username": "Username",
           "password": "Password",
+          "tls": "TLS",
+          "force": "Save anyway",
           "back": "← Back (don't save)"
         }
       }
@@ -100,10 +112,35 @@
       "name_exists": "Name empty or already used",
       "no_entities": "Pick at least one entity",
       "password_required": "Enter the password",
-      "no_username": "Set broker.username in the YAML file first"
+      "cannot_connect": "The broker does not respond. Check the address and port, or tick “Save anyway”.",
+      "auth_failed": "The broker rejected the username or password. Correct them, or tick “Save anyway”.",
+      "file_invalid": "Not saved, the file would be invalid: {error}",
+      "secrets_invalid": "Not saved, fix secrets.yaml first: {error}",
+      "bad_value": "Invalid value",
+      "bad_configuration_url": "Enter a full address starting with http:// or https://"
     },
     "abort": {
-      "no_groups": "No groups in the file"
+      "no_groups": "No groups in the file",
+      "file_invalid": "Fix {file} first: {error}",
+      "alias_missing": "{file} has no source with the alias “{alias}”. Restore the alias in the file, or remove this service and add it again."
+    }
+  },
+  "issues": {
+    "file_invalid": {
+      "title": "{file} is invalid",
+      "description": "The file cannot be loaded: {error}\n\nThe export keeps running with the previous configuration, but will not start after a restart of Home Assistant. Fix the file; it is reloaded automatically."
+    },
+    "alias_missing": {
+      "title": "Source “{alias}” is not in {file}",
+      "description": "The service has nothing to export. Restore the alias in the file, or remove the service and add it again."
+    },
+    "auth_failed": {
+      "title": "Broker rejected the login of “{alias}”",
+      "description": "{host}:{port} does not accept the username or password, nothing is exported. Correct them in *Configure → Broker connection*."
+    },
+    "cannot_connect": {
+      "title": "“{alias}” has no connection to the broker",
+      "description": "No connection to {host}:{port} for at least 5 minutes, nothing is exported. The latest values are sent when the connection is back."
     }
   }
 }

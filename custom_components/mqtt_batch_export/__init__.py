@@ -5,6 +5,7 @@ import asyncio
 import json
 import logging
 from collections import defaultdict
+from collections.abc import Callable
 from datetime import timedelta
 from pathlib import Path
 
@@ -19,8 +20,9 @@ from homeassistant.const import (
 )
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import CoreState, Event, HomeAssistant, callback
-from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import config_validation as cv, issue_registry as ir
 from homeassistant.helpers.event import (
+    async_call_later,
     async_track_state_change_event,
     async_track_time_interval,
 )
@@ -41,7 +43,9 @@ GROUP_SCHEMA = vol.Schema(
         vol.Required("entities"): vol.All(cv.ensure_list, [cv.entity_id]),
     }
 )
-WATCH_INTERVAL = 10  # seconds between checks whether the YAML file changed
+WATCH_INTERVAL = 10  # seconds between checks whether the YAML file or secrets.yaml changed
+OFFLINE_AFTER = 300  # seconds without a connection before it is reported in Repairs
+AUTH_CODES = (134, 135)  # bad user name or password, not authorized
 
 SOURCE_SCHEMA = vol.Schema(
     {
@@ -83,98 +87,246 @@ def parse_sources(raw: dict | None) -> list[dict]:
     return sources
 
 
-def _load(hass: HomeAssistant, file: str = CONFIG_FILE) -> list[dict]:
-    path = Path(hass.config.path(file))
-    raw = load_yaml_dict(str(path), Secrets(Path(hass.config.config_dir)))
-    return parse_sources(raw)
+def load_file(config_dir: str, path: str) -> list[dict]:
+    """Parse and validate a configuration file the way the exporter does."""
+    return parse_sources(load_yaml_dict(path, Secrets(Path(config_dir))))
+
+
+def describe_error(err: BaseException) -> str:
+    """Short error text; never quotes file content (it could hold a plain-text password)."""
+    for exc in (err, err.__cause__):
+        mark = getattr(exc, "problem_mark", None)
+        if mark is not None:
+            problem = getattr(exc, "problem", None) or "syntax error"
+            if "duplicate key" in problem:
+                problem = "duplicate key"  # the original text quotes both values
+            return f"line {mark.line + 1}: {problem}"
+    if isinstance(err, FileNotFoundError):
+        return "file not found"
+    return str(err).splitlines()[0] if str(err) else type(err).__name__
+
+
+def new_client(broker: dict, client_id: str) -> mqtt.Client:
+    """MQTT client with credentials and TLS set (blocking: reads certificates)."""
+    client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=client_id)
+    if broker.get("username"):
+        client.username_pw_set(broker["username"], broker.get("password"))
+    if broker["tls"]:
+        client.tls_set()
+    return client
 
 
 class Manager:
-    """Owns the exporter. The YAML file is the single source of truth: it is
-    (re)loaded on start, when the file changes on disk and after GUI edits."""
+    """Runs one exporter per source. The YAML file is the single source of truth: it is
+    (re)loaded on start, when it (or secrets.yaml) changes on disk and after GUI edits."""
 
     def __init__(self, hass: HomeAssistant, file: str) -> None:
         self.hass = hass
         self.file = file
+        self.active: set[str] = set()  # aliases of loaded config entries
         self.exporters: dict[str, Exporter] = {}
-        self._cfgs: dict[str, dict] = {}
-        self._mtime: float | None = None
-        self._unsubs: list = []
+        self._cfgs: dict[str, dict] = {}  # last valid configuration
+        self._running: dict[str, dict] = {}  # configuration each exporter was started with
+        self._timers: dict[str, Callable[[], None]] = {}
+        self._mtimes: tuple | None = None
+        self._unsubs: list[Callable[[], None]] = []
+        self._started = False
+        self._stopped = False
         self._lock = asyncio.Lock()
 
-    def _mtime_now(self) -> float | None:
-        try:
-            return Path(self.hass.config.path(self.file)).stat().st_mtime
-        except OSError:
-            return None
+    def _mtimes_now(self) -> tuple:
+        def mtime(name: str) -> float | None:
+            try:
+                return Path(self.hass.config.path(name)).stat().st_mtime
+            except OSError:
+                return None
+
+        return mtime(self.file), mtime("secrets.yaml")
 
     async def async_start(self) -> None:
-        async def _go(_: Event | None = None) -> None:
-            await self.async_reload()
-            self._unsubs.append(
-                async_track_time_interval(
-                    self.hass, self._poll, timedelta(seconds=WATCH_INTERVAL)
-                )
-            )
+        @callback
+        def _stop_listener(_: Event) -> None:
+            self.hass.async_create_task(self.async_stop())
 
+        self.hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, _stop_listener)
         if self.hass.state is CoreState.running:
-            await _go()
+            await self._go()
         else:
-            self.hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STARTED, _go)
-        self.hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, self.async_stop)
+            self.hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STARTED, self._go)
+
+    async def _go(self, _: Event | None = None) -> None:
+        if self._stopped:
+            return
+        self._started = True
+        self._unsubs.append(
+            async_track_time_interval(self.hass, self._poll, timedelta(seconds=WATCH_INTERVAL))
+        )
+        await self.async_reload()
 
     async def _poll(self, _now) -> None:
-        if await self.hass.async_add_executor_job(self._mtime_now) != self._mtime:
-            _LOGGER.info("%s changed, reloading", self.file)
+        if await self.hass.async_add_executor_job(self._mtimes_now) != self._mtimes:
             await self.async_reload()
 
     async def async_reload(self) -> None:
+        """Read the file and apply it; an invalid file keeps the previous configuration."""
+        if not self._started:
+            return  # everything is loaded once Home Assistant has started
         async with self._lock:
-            self._mtime = await self.hass.async_add_executor_job(self._mtime_now)
+            if self._stopped:
+                return
+            self._mtimes = await self.hass.async_add_executor_job(self._mtimes_now)
+            issue = f"file_invalid_{self.file}"
             try:
-                loaded = await self.hass.async_add_executor_job(_load, self.hass, self.file)
+                loaded = await self.hass.async_add_executor_job(
+                    load_file, self.hass.config.config_dir, self.hass.config.path(self.file)
+                )
             except Exception as err:  # noqa: BLE001
+                text = describe_error(err)
                 _LOGGER.error(
                     "Cannot load %s: %s%s",
                     self.file,
-                    err,
+                    text,
                     " (keeping previous configuration)" if self._cfgs else "",
                 )
-                return
-            cfgs = {c["alias"]: c for c in loaded}
-            integration = await async_get_integration(self.hass, DOMAIN)
-            for alias in list(self.exporters):
-                if cfgs.get(alias) != self._cfgs.get(alias):
-                    await self.exporters.pop(alias).async_stop()
-            for alias, cfg in cfgs.items():
-                if self._cfgs.get(alias) == cfg:
-                    continue  # unchanged (comments only): no reconnect, nothing resent
-                exporter = Exporter(self.hass, cfg, str(integration.version))
-                if not exporter.interval_of:
-                    _LOGGER.warning("%s: no entities configured, nothing to export", alias)
-                    continue
-                self.exporters[alias] = exporter
-                await exporter.async_start()
-            self._cfgs = cfgs
+                self._issue(issue, "file_invalid", {"file": self.file, "error": text})
+            else:
+                self._cfgs = {c["alias"]: c for c in loaded}
+                ir.async_delete_issue(self.hass, DOMAIN, issue)
+                for alias in self.active:
+                    if alias in self._cfgs:
+                        ir.async_delete_issue(self.hass, DOMAIN, f"alias_missing_{alias}")
+                    else:
+                        self._issue(
+                            f"alias_missing_{alias}",
+                            "alias_missing",
+                            {"file": self.file, "alias": alias},
+                        )
+            await self._apply()
 
-    async def _stop_exporters(self) -> None:
+    def _wanted(self, alias: str) -> bool:
+        """A config entry decides about its source; without one the YAML line does, as before."""
+        if alias in self.active:
+            return True
+        return (
+            self.hass.data[DOMAIN]["yaml"]
+            and self.file == CONFIG_FILE
+            and not any(
+                e.data.get("alias") == alias for e in self.hass.config_entries.async_entries(DOMAIN)
+            )
+        )
+
+    async def _apply(self) -> None:
+        wanted = {a: c for a, c in self._cfgs.items() if self._wanted(a)}
         for alias in list(self.exporters):
-            await self.exporters.pop(alias).async_stop()
-        self._cfgs = {}
+            if wanted.get(alias) != self._running[alias]:
+                await self._stop_exporter(alias)
+        version = str((await async_get_integration(self.hass, DOMAIN)).version)
+        for alias, cfg in wanted.items():
+            if alias in self.exporters:
+                continue  # unchanged: no reconnect, nothing resent
+            exporter = Exporter(self.hass, cfg, version, self._status)
+            if not exporter.interval_of:
+                _LOGGER.debug("%s: no entities configured, nothing to export", alias)
+                continue
+            self.exporters[alias] = exporter
+            self._running[alias] = cfg
+            self._watch_offline(alias)
+            await exporter.async_start()
 
-    async def async_stop(self, _: Event | None = None) -> None:
+    async def _stop_exporter(self, alias: str) -> None:
+        del self._running[alias]
+        if timer := self._timers.pop(alias, None):
+            timer()
+        await self.exporters.pop(alias).async_stop()
+        self._clear_broker_issues(alias)
+
+    async def async_detach(self, alias: str) -> None:
+        """Config entry unloaded or disabled: stop its exporter (even if the file is broken)."""
+        self.active.discard(alias)
+        ir.async_delete_issue(self.hass, DOMAIN, f"alias_missing_{alias}")
+        async with self._lock:
+            if self._started and not self._stopped:
+                await self._apply()
+
+    async def async_stop(self) -> None:
+        self._stopped = True
         for unsub in self._unsubs:
             unsub()
         self._unsubs.clear()
-        await self._stop_exporters()
+        async with self._lock:
+            for alias in list(self.exporters):
+                await self._stop_exporter(alias)
+        ir.async_delete_issue(self.hass, DOMAIN, f"file_invalid_{self.file}")
+
+    # --- Repairs ---
+    @callback
+    def _issue(self, issue_id: str, key: str, placeholders: dict[str, str]) -> None:
+        ir.async_create_issue(
+            self.hass,
+            DOMAIN,
+            issue_id,
+            is_fixable=False,
+            severity=ir.IssueSeverity.ERROR,
+            translation_key=key,
+            translation_placeholders=placeholders,
+        )
+
+    @callback
+    def _clear_broker_issues(self, alias: str) -> None:
+        for key in ("auth_failed", "cannot_connect"):
+            ir.async_delete_issue(self.hass, DOMAIN, f"{key}_{alias}")
+
+    @callback
+    def _broker_issue(self, alias: str, auth: bool) -> None:
+        broker = self._running[alias]["broker"]
+        self._clear_broker_issues(alias)
+        key = "auth_failed" if auth else "cannot_connect"
+        self._issue(
+            f"{key}_{alias}",
+            key,
+            {"alias": alias, "host": broker["host"], "port": str(broker["port"])},
+        )
+
+    @callback
+    def _watch_offline(self, alias: str) -> None:
+        if alias in self._timers:
+            return
+
+        @callback
+        def _expired(_now) -> None:
+            self._timers.pop(alias, None)
+            if exporter := self.exporters.get(alias):
+                self._broker_issue(alias, exporter.auth_failed)
+
+        self._timers[alias] = async_call_later(self.hass, OFFLINE_AFTER, _expired)
+
+    @callback
+    def _status(self, exporter: Exporter) -> None:
+        """Connection state of an exporter changed."""
+        alias = exporter.alias
+        if self.exporters.get(alias) is not exporter:
+            return
+        if exporter.connected:
+            if timer := self._timers.pop(alias, None):
+                timer()
+            self._clear_broker_issues(alias)
+        elif exporter.auth_failed and not exporter.was_connected:
+            self._broker_issue(alias, True)  # never worked with these settings: report now
+        else:
+            self._watch_offline(alias)  # worked before: a broker restart is not worth an alarm
 
 
-async def _ensure_manager(hass: HomeAssistant, file: str) -> Manager:
+async def _ensure_manager(hass: HomeAssistant, file: str, alias: str | None = None) -> None:
     managers = hass.data[DOMAIN]["managers"]
-    if file not in managers:
+    if new := file not in managers:
         managers[file] = Manager(hass, file)
-        await managers[file].async_start()
-    return managers[file]
+    manager = managers[file]
+    if alias:
+        manager.active.add(alias)
+    if new:
+        await manager.async_start()
+    else:
+        await manager.async_reload()
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
@@ -195,7 +347,7 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 read_meta, hass.config.path(file), None
             )
         except Exception as err:  # noqa: BLE001
-            _LOGGER.warning("Cannot read %s: %s", file, err)
+            _LOGGER.warning("Cannot read %s: %s", file, describe_error(err))
         if not alias:
             return False
         hass.config_entries.async_update_entry(
@@ -205,20 +357,18 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    await _ensure_manager(hass, entry.data["file"])
+    await _ensure_manager(hass, entry.data["file"], entry.data["alias"])
     return True
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     data = hass.data[DOMAIN]
     file = entry.data["file"]
-    others = [
-        e
-        for e in hass.config_entries.async_entries(DOMAIN)
-        if e.entry_id != entry.entry_id and e.state.value == "loaded" and e.data["file"] == file
-    ]
-    if not others and not (data["yaml"] and file == CONFIG_FILE) and file in data["managers"]:
-        await data["managers"].pop(file).async_stop()
+    if manager := data["managers"].get(file):
+        await manager.async_detach(entry.data["alias"])
+        if not manager.active and not (data["yaml"] and file == CONFIG_FILE):
+            del data["managers"][file]
+            await manager.async_stop()
     return True
 
 
@@ -226,23 +376,28 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Removing an additional service drops its section from the YAML file (main source stays)."""
     from .file_edit import remove_source
 
+    file, alias = entry.data.get("file", CONFIG_FILE), entry.data.get("alias")
     try:
-        removed = await hass.async_add_executor_job(
-            remove_source, hass.config.path(entry.data["file"]), entry.data["alias"]
-        )
+        if alias:
+            await hass.async_add_executor_job(remove_source, hass.config.path(file), alias)
     except Exception as err:  # noqa: BLE001
-        _LOGGER.warning("Cannot update %s: %s", entry.data["file"], err)
-        return
-    manager = hass.data.get(DOMAIN, {}).get("managers", {}).get(entry.data["file"])
-    if removed and manager:
+        _LOGGER.warning("Cannot update %s: %s", file, describe_error(err))
+    if manager := hass.data.get(DOMAIN, {}).get("managers", {}).get(file):
         await manager.async_reload()
 
 
 class Exporter:
     """Publishes state of listed entities as <alias>/<entity_id> (retained)."""
 
-    def __init__(self, hass: HomeAssistant, cfg: dict, version: str) -> None:
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        cfg: dict,
+        version: str,
+        on_status: Callable[[Exporter], None],
+    ) -> None:
         self.hass = hass
+        self._on_status = on_status
         self.alias: str = cfg["alias"]
         self.prefix: str = cfg["discovery_prefix"]
         self.broker: dict = cfg["broker"]
@@ -271,18 +426,18 @@ class Exporter:
         self.sent: dict[str, str] = {}
         self.disco: set[str] = set()
         self.connected = False
+        self.was_connected = False
+        self.auth_failed = False
+        self._stopped = False
         self._unsubs: list = []
-        self.client = mqtt.Client(
-            mqtt.CallbackAPIVersion.VERSION2,
-            client_id=f"ha_{self.alias}_batch_export",
-        )
-        self.client.on_connect = self._on_connect
-        self.client.on_disconnect = self._on_disconnect
+        self.client: mqtt.Client | None = None
 
     # --- paho thread callbacks ---
     def _on_connect(self, client, userdata, flags, reason_code, properties=None):
         if reason_code.is_failure:
-            _LOGGER.error("MQTT connect refused: %s", reason_code)
+            self.hass.loop.call_soon_threadsafe(
+                self._refused, str(reason_code), reason_code.value in AUTH_CODES
+            )
             return
         self.hass.loop.call_soon_threadsafe(self._connected)
 
@@ -291,9 +446,22 @@ class Exporter:
 
     # --- event loop ---
     @callback
+    def _refused(self, reason: str, auth: bool) -> None:
+        if self._stopped:
+            return
+        if auth != self.auth_failed or not auth:
+            _LOGGER.error("%s: MQTT connect refused: %s", self.alias, reason)
+        self.auth_failed = auth
+        self._on_status(self)
+
+    @callback
     def _connected(self) -> None:
+        if self._stopped:
+            return
         _LOGGER.info("Connected to %s:%s", self.broker["host"], self.broker["port"])
-        self.connected = True
+        self.connected = self.was_connected = True
+        self.auth_failed = False
+        self._on_status(self)
         self.sent.clear()
         self.disco.clear()
         for ent in self.interval_of:
@@ -304,9 +472,13 @@ class Exporter:
 
     @callback
     def _disconnected(self) -> None:
-        if self.connected:
-            _LOGGER.warning("Disconnected from broker, will resend latest values on reconnect")
+        if self._stopped or not self.connected:
+            return
+        _LOGGER.warning(
+            "%s: disconnected from broker, will resend latest values on reconnect", self.alias
+        )
         self.connected = False
+        self._on_status(self)
 
     @staticmethod
     def _valid(st) -> bool:
@@ -328,10 +500,9 @@ class Exporter:
 
     def _start_client(self) -> None:
         b = self.broker
-        if b.get("username"):
-            self.client.username_pw_set(b["username"], b.get("password"))
-        if b["tls"]:
-            self.client.tls_set()
+        self.client = new_client(b, f"ha_{self.alias}_batch_export")
+        self.client.on_connect = self._on_connect
+        self.client.on_disconnect = self._on_disconnect
         self.client.reconnect_delay_set(min_delay=1, max_delay=120)
         self.client.connect_async(b["host"], b["port"], keepalive=60)
         self.client.loop_start()
@@ -389,7 +560,8 @@ class Exporter:
             retain=True,
         )
 
-    async def async_stop(self, _: Event | None = None) -> None:
+    async def async_stop(self) -> None:
+        self._stopped = True
         for unsub in self._unsubs:
             unsub()
         self._unsubs.clear()
@@ -397,5 +569,7 @@ class Exporter:
         await self.hass.async_add_executor_job(self._stop_client)
 
     def _stop_client(self) -> None:
+        if self.client is None:
+            return
         self.client.disconnect()
         self.client.loop_stop()

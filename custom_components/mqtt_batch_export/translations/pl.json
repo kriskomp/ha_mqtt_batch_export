@@ -10,14 +10,15 @@
       },
       "new": {
         "title": "Nowy broker",
-        "description": "Dopisywany do mqtt_batch_export.yaml; hasło trafia do secrets.yaml.",
+        "description": "Dopisywany do {file}; hasło trafia do secrets.yaml. Przed zapisem sprawdzane jest połączenie.",
         "data": {
           "alias": "Alias źródła",
           "host": "Adres brokera",
           "port": "Port",
           "username": "Użytkownik",
+          "password": "Hasło",
           "tls": "TLS",
-          "password": "Hasło"
+          "force": "Zapisz mimo to"
         }
       },
       "adopt": {
@@ -28,12 +29,18 @@
       }
     },
     "abort": {
-      "already_configured": "Już skonfigurowano"
+      "already_configured": "Już skonfigurowano",
+      "file_invalid": "Najpierw popraw {file}: {error}"
     },
     "error": {
       "bad_alias": "Tylko małe litery, cyfry i _",
       "password_required": "Podaj hasło",
-      "alias_exists": "Ten alias jest już w pliku"
+      "alias_exists": "Ten alias jest już w pliku",
+      "cannot_connect": "Broker nie odpowiada. Sprawdź adres i port albo zaznacz „Zapisz mimo to”.",
+      "auth_failed": "Broker odrzucił użytkownika lub hasło. Popraw je albo zaznacz „Zapisz mimo to”.",
+      "file_invalid": "Nie zapisano, plik byłby błędny: {error}",
+      "secrets_invalid": "Nie zapisano, najpierw popraw secrets.yaml: {error}",
+      "bad_value": "Nieprawidłowa wartość"
     }
   },
   "options": {
@@ -43,10 +50,10 @@
         "menu_options": {
           "add_group": "Dodaj grupę",
           "edit_group": "Edytuj grupę",
-          "remove_group": "Usuń grupy",
+          "remove_group": "Usuń grupę",
           "device": "Dane urządzenia",
-          "done": "Zakończ",
-          "password": "Hasło brokera"
+          "broker": "Połączenie z brokerem",
+          "done": "Zakończ"
         }
       },
       "add_group": {
@@ -87,11 +94,16 @@
           "back": "← Wstecz (bez zapisu)"
         }
       },
-      "password": {
-        "title": "Hasło brokera",
-        "description": "Zapisywane w secrets.yaml (w YAML zostaje odwołanie `!secret`).",
+      "broker": {
+        "title": "Połączenie z brokerem",
+        "description": "Puste hasło zostawia obecne. Nowe trafia do secrets.yaml pod klucz, którego plik już używa. Przed zapisem sprawdzane jest połączenie.",
         "data": {
+          "host": "Adres brokera",
+          "port": "Port",
+          "username": "Użytkownik",
           "password": "Hasło",
+          "tls": "TLS",
+          "force": "Zapisz mimo to",
           "back": "← Wstecz (bez zapisu)"
         }
       }
@@ -100,10 +112,35 @@
       "name_exists": "Nazwa pusta lub już użyta",
       "no_entities": "Wybierz co najmniej jedną encję",
       "password_required": "Podaj hasło",
-      "no_username": "Najpierw ustaw broker.username w pliku YAML"
+      "cannot_connect": "Broker nie odpowiada. Sprawdź adres i port albo zaznacz „Zapisz mimo to”.",
+      "auth_failed": "Broker odrzucił użytkownika lub hasło. Popraw je albo zaznacz „Zapisz mimo to”.",
+      "file_invalid": "Nie zapisano, plik byłby błędny: {error}",
+      "secrets_invalid": "Nie zapisano, najpierw popraw secrets.yaml: {error}",
+      "bad_value": "Nieprawidłowa wartość",
+      "bad_configuration_url": "Podaj pełny adres zaczynający się od http:// lub https://"
     },
     "abort": {
-      "no_groups": "Brak grup w pliku"
+      "no_groups": "Brak grup w pliku",
+      "file_invalid": "Najpierw popraw {file}: {error}",
+      "alias_missing": "W {file} nie ma źródła o aliasie „{alias}”. Przywróć alias w pliku albo usuń tę usługę i dodaj ją ponownie."
+    }
+  },
+  "issues": {
+    "file_invalid": {
+      "title": "Błąd w pliku {file}",
+      "description": "Nie można wczytać pliku: {error}\n\nEksport działa na poprzedniej konfiguracji, ale po restarcie Home Assistant nie ruszy. Popraw plik, zostanie wczytany automatycznie."
+    },
+    "alias_missing": {
+      "title": "Brak źródła „{alias}” w {file}",
+      "description": "Usługa nie ma czego wysyłać. Przywróć alias w pliku albo usuń usługę i dodaj ją ponownie."
+    },
+    "auth_failed": {
+      "title": "Broker odrzucił logowanie „{alias}”",
+      "description": "{host}:{port} nie przyjmuje użytkownika lub hasła, nic nie jest wysyłane. Popraw je w *Konfiguruj → Połączenie z brokerem*."
+    },
+    "cannot_connect": {
+      "title": "„{alias}” nie ma połączenia z brokerem",
+      "description": "Od co najmniej 5 minut nie ma połączenia z {host}:{port}, nic nie jest wysyłane. Najnowsze wartości pójdą po powrocie połączenia."
     }
   }
 }
