@@ -1,5 +1,8 @@
 # Changelog
 
+## 2026.12.23.7
+- GUI saves keep the file's indentation (no reindenting of untouched groups); long entity lists (> 80 chars) are written one per line, short ones stay `[a, b]`.
+
 ## 2026.12.23.6
 - README: `sources:` example for several brokers, accurate list of what is not yet in the GUI.
 
