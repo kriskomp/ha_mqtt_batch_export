@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026.12.23.7
+Topics, entity names and values are unchanged.
+- The GUI validates the whole file before saving; nothing is written if it would be invalid (e.g. a wrong device URL). Clear messages instead of a failed dialog for a broken file, changed alias, numeric group names, duplicate keys in `secrets.yaml`.
+- *Configure → Broker connection*: address, port, username, password and TLS (replaces *Broker password*). The connection is tested before saving, with *Save anyway*; also when adding a broker.
+- Repairs: invalid file, alias missing in the file, login rejected, no connection for 5 minutes. They disappear by themselves.
+- Disabling a service stops its export, also with several brokers or with the `configuration.yaml` line. A source in the file without a service is exported only if that line is present.
+- Changes in `secrets.yaml` are picked up automatically.
+- Tests on Home Assistant in CI.
+
 ## 2026.12.23.6
 - GUI saves change only the edited lines: the file's indentation is kept, entities are added/removed in place (comments stay), entity lists longer than 80 characters are written one per line (existing ones are expanded on the next save of that group).
 - README: `sources:` example for several brokers, accurate list of what is not yet in the GUI.

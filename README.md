@@ -4,7 +4,7 @@ Home Assistant custom integration: one-way export of selected `sensor.*`, `selec
 
 ## Setup
 
-`configuration.yaml`:
+`configuration.yaml` (only if you do not use the GUI, see below):
 ```yaml
 mqtt_batch_export:
 ```
@@ -32,6 +32,10 @@ sources:
       all: {interval: 300, entities: [sensor.pstryk_total_buy_cost]}
 ```
 
-**GUI:** Settings → Devices & services → Add integration → *MQTT Batch Export* (no line in `configuration.yaml` needed; the old `mqtt_batch_export:` line still works). One service per source (named after the device model). *Configure* adds, edits and removes groups, sets device info and the broker password, and writes to the same YAML file (comments, `!secret` and indentation are kept; entity lists longer than 80 characters are written one per line). *Add service* adopts a source already in the file or appends a new broker to `sources:`. The password is stored in `secrets.yaml`; an existing `!secret` reference keeps its key. Removing a service removes its `sources:` entry (the main source stays in the file). Not editable in GUI: alias, host/port/username (edit the file).
+**GUI:** Settings → Devices & services → Add integration → *MQTT Batch Export*. One service per source (named after the device model). *Configure* adds, edits and removes groups, sets device info and the broker connection, and writes to the same YAML file (comments, `!secret` and indentation are kept; entity lists longer than 80 characters are written one per line). The file is validated and the connection tested before saving. *Add service* adopts a source already in the file or appends a new broker to `sources:`. The password is stored in `secrets.yaml`; an existing `!secret` reference keeps its key. Removing a service removes its `sources:` entry (the main source stays in the file).
 
-Not yet: editing alias/broker settings of an existing source in GUI, writing back (commands), other domains, attributes, availability/heartbeat, tests.
+The `mqtt_batch_export:` line in `configuration.yaml` is not needed with the GUI. If present, it exports the sources of the file that have no service; a source with a service follows the service (disabled = not exported).
+
+**Problems** (invalid file, alias missing in the file, login rejected, no connection for 5 minutes) are shown in Settings → Repairs and disappear when solved.
+
+Not yet: changing the alias in GUI, writing back (commands), other domains, attributes, availability on the receiving HA, removing deleted entities from the broker.

@@ -8,12 +8,14 @@ import copy
 import os
 import re
 from collections.abc import Callable
+from contextlib import contextmanager
 from pathlib import Path
 
 from ruamel.yaml import YAML
 from ruamel.yaml.comments import CommentedMap, CommentedSeq, TaggedScalar
+from ruamel.yaml.error import YAMLError
 
-from . import GROUP_SCHEMA
+from . import load_file
 
 
 def _detect_indent(text: str) -> tuple[int, int, int]:
@@ -127,8 +129,34 @@ def read_groups(path: str, alias: str) -> dict[str, dict]:
     _, data = _load(path)
     node = _node(data, alias)
     return {
-        str(name): {"interval": int(g["interval"]), "entities": [str(e) for e in g["entities"]]}
+        str(name): {"interval": int(g["interval"]), "entities": _entities(g)}
         for name, g in (node.get("groups") or {}).items()
+    }
+
+
+def _entities(group) -> list[str]:
+    value = group.get("entities") or []
+    return [str(e) for e in (value if isinstance(value, list) else [value])]
+
+
+def group_key(node, name: str):
+    """Key of a group as it is in the file (a name like `1` is a number there). KeyError if gone."""
+    for key in node["groups"]:
+        if str(key) == name:
+            return key
+    raise KeyError(name)
+
+
+def read_broker(path: str, alias: str) -> dict:
+    """Broker settings without the password; `password` tells whether one is set."""
+    _, data = _load(path)
+    b = _node(data, alias).get("broker") or {}
+    return {
+        "host": str(b.get("host") or ""),
+        "port": int(b.get("port", 1883)),
+        "username": str(b.get("username") or ""),
+        "tls": bool(b.get("tls", False)),
+        "password": b.get("password") is not None,
     }
 
 
@@ -145,27 +173,38 @@ def read_meta(path: str, alias: str | None = None) -> tuple[str, str]:
     return a, str((node.get("device") or {}).get("model") or "") or f"HA {a}"
 
 
-def _atomic_dump(y: YAML, data, path: str) -> None:
+def _atomic_dump(y: YAML, data, path: str, check: Callable[[str], object] | None = None) -> None:
+    """Write to a temp file, run `check` on it, then replace the original."""
     tmp = f"{path}.tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
         y.dump(data, fh)
         fh.flush()
         os.fsync(fh.fileno())
-    if os.path.exists(path):
-        os.chmod(tmp, os.stat(path).st_mode & 0o777)
-    os.replace(tmp, path)
+    try:
+        if check:
+            check(tmp)
+        if os.path.exists(path):
+            os.chmod(tmp, os.stat(path).st_mode & 0o777)
+        os.replace(tmp, path)
+    except BaseException:
+        os.unlink(tmp)
+        raise
+
+
+def _save(y: YAML, data, path: str) -> None:
+    """Write the configuration only if the exporter would accept it."""
+    config_dir = str(Path(path).parent)
+    _atomic_dump(y, data, path, lambda tmp: load_file(config_dir, tmp))
 
 
 def edit(path: str, alias: str, change: Callable[[CommentedMap], None]) -> None:
-    """Load, apply `change` to the source node, validate groups, write atomically."""
+    """Load, apply `change` to the source node, validate the whole file, write atomically."""
     y, data = _load(path)
     node = _node(data, alias)
     if node.get("groups") is None:
         node["groups"] = CommentedMap()
     change(node)
-    for g in node["groups"].values():
-        GROUP_SCHEMA(g)
-    _atomic_dump(y, data, path)
+    _save(y, data, path)
 
 
 def secret_key(alias: str) -> str:
@@ -181,30 +220,81 @@ def set_secret(secrets_path: str, key: str, value: str) -> None:
     _atomic_dump(y, data, secrets_path)
 
 
-def set_password(config_dir: str, file: str, alias: str, password: str) -> str | None:
-    """Store the broker password in secrets.yaml and make the YAML point at it with `!secret`.
-    An existing `!secret` reference keeps its key. Returns an error code or None."""
-    path = str(Path(config_dir) / file)
+@contextmanager
+def _secret(config_dir: str, key: str, value: str | None):
+    """Store a secret for the time of the block; put secrets.yaml back if the block fails."""
+    if value is None:
+        yield
+        return
+    path = Path(config_dir) / "secrets.yaml"
+    before = path.read_bytes() if path.exists() else None
+    try:
+        set_secret(str(path), key, value)
+    except YAMLError as err:
+        raise SecretsError(err) from err
+    try:
+        yield
+    except BaseException:
+        if before is None:
+            path.unlink()
+        else:
+            path.write_bytes(before)
+        raise
+
+
+class SecretsError(Exception):
+    """secrets.yaml cannot be edited safely (syntax error, duplicate key)."""
+
+
+def set_broker(
+    path: str,
+    alias: str,
+    host: str,
+    port: int,
+    username: str | None,
+    tls: bool,
+    password: str | None,
+) -> None:
+    """Change broker settings; password None = keep. An existing `!secret` keeps its key."""
     y, data = _load(path)
-    broker = _node(data, alias).get("broker")
-    if broker is None or not broker.get("username"):
-        return "no_username"
-    cur = broker.get("password")
-    tag = getattr(getattr(cur, "tag", None), "value", getattr(cur, "tag", None))
-    if isinstance(cur, TaggedScalar) and tag == "!secret":
-        key = str(cur.value)
+    node = _node(data, alias)
+    broker = node.get("broker")
+    if broker is None:
+        broker = node["broker"] = CommentedMap()
+    for name, value, default in (("host", host, None), ("port", int(port), 1883), ("tls", tls, False)):
+        if broker.get(name, default) != value:
+            broker[name] = value
+    key = None
+    if not username:
+        broker.pop("username", None)
+        broker.pop("password", None)
+        password = None
     else:
-        key = secret_key(alias)
-        broker["password"] = TaggedScalar(value=key, style=None, tag="!secret")
-    set_secret(str(Path(config_dir) / "secrets.yaml"), key, password)
-    _atomic_dump(y, data, path)
-    return None
+        if broker.get("username") != username:
+            broker["username"] = username
+        if password is not None:
+            cur = broker.get("password")
+            tag = getattr(getattr(cur, "tag", None), "value", getattr(cur, "tag", None))
+            if isinstance(cur, TaggedScalar) and tag == "!secret":
+                key = str(cur.value)
+            else:
+                key = secret_key(alias)
+                broker["password"] = TaggedScalar(value=key, style=None, tag="!secret")
+    with _secret(str(Path(path).parent), key, password):
+        _save(y, data, path)
 
 
 def add_source(
-    path: str, alias: str, host: str, port: int, username: str | None, tls: bool
+    path: str,
+    alias: str,
+    host: str,
+    port: int,
+    username: str | None,
+    tls: bool,
+    password: str | None,
 ) -> None:
-    """Create the file with the new source as main source, or append it to `sources:`."""
+    """Create the file with the new source as main source, or append it to `sources:`.
+    The password goes to secrets.yaml."""
     broker = CommentedMap(host=host, port=int(port))
     if username:
         broker["username"] = username
@@ -221,7 +311,10 @@ def add_source(
             if data.get("sources") is None:
                 data["sources"] = CommentedSeq()
             data["sources"].append(node)
-    _atomic_dump(y, data, path)
+    with _secret(
+        str(Path(path).parent), secret_key(alias), password if username else None
+    ):
+        _save(y, data, path)
 
 
 def remove_source(path: str, alias: str) -> bool:
