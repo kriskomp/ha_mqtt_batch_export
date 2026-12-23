@@ -1,7 +1,7 @@
 # Changelog
 
-## 2026.12.23.5
-- GUI saves change only the edited lines: the file's indentation is kept, entities are added/removed in place (comments stay), entity lists longer than 80 characters are written one per line.
+## 2026.12.23.6
+- GUI saves change only the edited lines: the file's indentation is kept, entities are added/removed in place (comments stay), entity lists longer than 80 characters are written one per line (existing ones are expanded on the next save of that group).
 - README: `sources:` example for several brokers, accurate list of what is not yet in the GUI.
 
 ## 2026.12.23.4

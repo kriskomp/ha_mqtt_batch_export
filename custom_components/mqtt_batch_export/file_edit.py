@@ -71,7 +71,8 @@ def set_entities(group: CommentedMap, items: list[str]) -> None:
     """Change the entity list in place, so only added/removed lines differ and comments stay."""
     seq = group.get("entities")
     if not isinstance(seq, CommentedSeq) or seq.fa.flow_style():
-        if list(seq or []) != items:
+        # an overlong one-line list is expanded on any save, even if nothing was changed
+        if list(seq or []) != items or len(", ".join(items)) > FLOW_MAX:
             group["entities"] = flow_list(items)
         return
     if list(seq) == items:
