@@ -26,6 +26,7 @@ from homeassistant.helpers.event import (
     async_track_state_change_event,
     async_track_time_interval,
 )
+from homeassistant.helpers.storage import Store
 from homeassistant.helpers.typing import ConfigType
 from homeassistant.loader import async_get_integration
 from homeassistant.util.yaml import Secrets, load_yaml_dict
@@ -106,9 +107,11 @@ def describe_error(err: BaseException) -> str:
     return str(err).splitlines()[0] if str(err) else type(err).__name__
 
 
-def new_client(broker: dict, client_id: str) -> mqtt.Client:
+def new_client(broker: dict, client_id: str, clean_session: bool = True) -> mqtt.Client:
     """MQTT client with credentials and TLS set (blocking: reads certificates)."""
-    client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=client_id)
+    client = mqtt.Client(
+        mqtt.CallbackAPIVersion.VERSION2, client_id=client_id, clean_session=clean_session
+    )
     if broker.get("username"):
         client.username_pw_set(broker["username"], broker.get("password"))
     if broker["tls"]:
@@ -128,6 +131,9 @@ class Manager:
         self._cfgs: dict[str, dict] = {}  # last valid configuration
         self._running: dict[str, dict] = {}  # configuration each exporter was started with
         self._timers: dict[str, Callable[[], None]] = {}
+        # entities present on the broker, by alias: tells what to remove after a file edit
+        self._store: Store[dict[str, dict]] = Store(hass, 1, f"{DOMAIN}.published")
+        self._published: dict[str, dict] = {}
         self._mtimes: tuple | None = None
         self._unsubs: list[Callable[[], None]] = []
         self._started = False
@@ -157,6 +163,7 @@ class Manager:
     async def _go(self, _: Event | None = None) -> None:
         if self._stopped:
             return
+        self._published = await self._store.async_load() or {}
         self._started = True
         self._unsubs.append(
             async_track_time_interval(self.hass, self._poll, timedelta(seconds=WATCH_INTERVAL))
@@ -217,21 +224,39 @@ class Manager:
 
     async def _apply(self) -> None:
         wanted = {a: c for a, c in self._cfgs.items() if self._wanted(a)}
-        for alias in list(self.exporters):
-            if wanted.get(alias) != self._running[alias]:
+        for alias, exporter in list(self.exporters.items()):
+            old, new = self._running[alias], wanted.get(alias)
+            if new == old:
+                continue
+            if new and all(new[k] == old[k] for k in ("broker", "discovery_prefix")):
+                self._running[alias] = new
+                exporter.update(new)  # groups or device info only: stay connected
+            else:
                 await self._stop_exporter(alias)
         version = str((await async_get_integration(self.hass, DOMAIN)).version)
         for alias, cfg in wanted.items():
             if alias in self.exporters:
-                continue  # unchanged: no reconnect, nothing resent
-            exporter = Exporter(self.hass, cfg, version, self._status)
-            if not exporter.interval_of:
-                _LOGGER.debug("%s: no entities configured, nothing to export", alias)
                 continue
+            exporter = Exporter(
+                self.hass, cfg, version, self._status, self._published_on(cfg), self._save_published
+            )
             self.exporters[alias] = exporter
             self._running[alias] = cfg
             self._watch_offline(alias)
             await exporter.async_start()
+
+    def _published_on(self, cfg: dict) -> dict[str, None]:
+        """Remembered entities of a source; a list made for another broker is not used."""
+        broker = cfg["broker"]
+        target = f"{broker['host']}:{broker['port']}/{cfg['discovery_prefix']}"
+        stored = self._published.get(cfg["alias"])
+        if stored is None or stored["target"] != target:
+            stored = self._published[cfg["alias"]] = {"target": target, "entities": {}}
+        return stored["entities"]
+
+    @callback
+    def _save_published(self) -> None:
+        self._store.async_delay_save(lambda: self._published, 5)
 
     async def _stop_exporter(self, alias: str) -> None:
         del self._running[alias]
@@ -395,24 +420,47 @@ class Exporter:
         cfg: dict,
         version: str,
         on_status: Callable[[Exporter], None],
+        published: dict[str, None],
+        save_published: Callable[[], None],
     ) -> None:
         self.hass = hass
+        self.version = version
         self._on_status = on_status
+        self.published = published  # entities present on the broker, shared with the manager
+        self._save_published = save_published
         self.alias: str = cfg["alias"]
         self.prefix: str = cfg["discovery_prefix"]
         self.broker: dict = cfg["broker"]
+        # outside <alias>/ on purpose: consumers of <alias>/# get entity states only
+        self.status_topic = f"{DOMAIN}/{self.alias}/status"
+        self.device: dict = {}
+        self.interval_of: dict[str, int] = {}
+        self.by_interval: dict[int, list[str]] = {}
+        self._configure(cfg)
+        self.pending: dict[str, object] = {}
+        self.sent: dict[str, str] = {}
+        self.disco: dict[str, str] = {}
+        self._removing: dict[int, str] = {}
+        self.connected = False
+        self.was_connected = False
+        self.auth_failed = False
+        self._stopped = False
+        self._unsubs: list = []
+        self.client: mqtt.Client | None = None
+
+    def _configure(self, cfg: dict) -> None:
         dev = cfg["device"]
-        self.device: dict = {
+        self.device = {
             "identifiers": [f"mqtt_batch_export_{self.alias}"],
             "name": self.alias,
             "manufacturer": dev.get("manufacturer", "MQTT Batch Export"),
             "model": dev.get("model", f"HA {self.alias}"),
-            "sw_version": version,
+            "sw_version": self.version,
         }
         if dev.get("configuration_url"):
             self.device["configuration_url"] = dev["configuration_url"]
-        self.interval_of: dict[str, int] = {}
-        self.by_interval: dict[int, list[str]] = defaultdict(list)
+        self.interval_of = {}
+        self.by_interval = defaultdict(list)
         for group in cfg["groups"].values():
             for ent in group["entities"]:
                 if ent.split(".", 1)[0] not in DOMAINS:
@@ -422,15 +470,15 @@ class Exporter:
                     continue
                 self.interval_of[ent] = group["interval"]
                 self.by_interval[group["interval"]].append(ent)
-        self.pending: dict[str, object] = {}
-        self.sent: dict[str, str] = {}
-        self.disco: set[str] = set()
-        self.connected = False
-        self.was_connected = False
-        self.auth_failed = False
-        self._stopped = False
-        self._unsubs: list = []
-        self.client: mqtt.Client | None = None
+
+    @callback
+    def update(self, cfg: dict) -> None:
+        """New groups or device info on a running connection."""
+        self._configure(cfg)
+        self._unsubscribe()
+        self._subscribe()
+        if self.connected:
+            self._sync()
 
     # --- paho thread callbacks ---
     def _on_connect(self, client, userdata, flags, reason_code, properties=None):
@@ -439,10 +487,13 @@ class Exporter:
                 self._refused, str(reason_code), reason_code.value in AUTH_CODES
             )
             return
-        self.hass.loop.call_soon_threadsafe(self._connected)
+        self.hass.loop.call_soon_threadsafe(self._connected, bool(flags.session_present))
 
     def _on_disconnect(self, client, userdata, flags, reason_code, properties=None):
         self.hass.loop.call_soon_threadsafe(self._disconnected)
+
+    def _on_publish(self, client, userdata, mid, reason_code=None, properties=None):
+        self.hass.loop.call_soon_threadsafe(self._acknowledged, mid)
 
     # --- event loop ---
     @callback
@@ -455,27 +506,57 @@ class Exporter:
         self._on_status(self)
 
     @callback
-    def _connected(self) -> None:
+    def _connected(self, session_present: bool) -> None:
         if self._stopped:
             return
         _LOGGER.info("Connected to %s:%s", self.broker["host"], self.broker["port"])
         self.connected = self.was_connected = True
         self.auth_failed = False
         self._on_status(self)
-        self.sent.clear()
-        self.disco.clear()
+        if not session_present:  # first connection, or the broker lost its data: send everything
+            self.sent.clear()
+            self.disco.clear()
+        self._publish(self.status_topic, "online")
+        self._sync()
+
+    @callback
+    def _sync(self) -> None:
+        """Bring the broker in line with the configuration; sends only what differs."""
+        self._announce_status()
+        for ent in [e for e in self.published if e not in self.interval_of]:
+            self._remove(ent)
         for ent in self.interval_of:
             st = self.hass.states.get(ent)
             if self._valid(st):
                 self.pending[ent] = st
+                if ent in self.disco:
+                    self._announce(ent, st)
         self._flush(list(self.interval_of))
+
+    def _publish(self, topic: str, payload: str) -> int:
+        return self.client.publish(topic, payload, qos=1, retain=True).mid
+
+    @callback
+    def _remove(self, ent: str) -> None:
+        """Delete an entity from the broker; forgotten once the broker has confirmed."""
+        self._publish(self._config_topic(ent), "")
+        self._removing[self._publish(f"{self.alias}/{ent}", "")] = ent
+        self.pending.pop(ent, None)
+        self.sent.pop(ent, None)
+        self.disco.pop(ent, None)
+
+    @callback
+    def _acknowledged(self, mid: int) -> None:
+        ent = self._removing.pop(mid, None)
+        if ent and ent not in self.interval_of and self.published.pop(ent, self) is None:
+            self._save_published()
 
     @callback
     def _disconnected(self) -> None:
         if self._stopped or not self.connected:
             return
         _LOGGER.warning(
-            "%s: disconnected from broker, will resend latest values on reconnect", self.alias
+            "%s: disconnected from broker, changed values are sent on reconnect", self.alias
         )
         self.connected = False
         self._on_status(self)
@@ -486,11 +567,13 @@ class Exporter:
 
     async def async_start(self) -> None:
         await self.hass.async_add_executor_job(self._start_client)
-        self._unsubs.append(
-            async_track_state_change_event(
-                self.hass, list(self.interval_of), self._state_changed
-            )
-        )
+        self._subscribe()
+
+    @callback
+    def _subscribe(self) -> None:
+        self._unsubs = [
+            async_track_state_change_event(self.hass, list(self.interval_of), self._state_changed)
+        ]
         for interval in self.by_interval:
             self._unsubs.append(
                 async_track_time_interval(
@@ -498,11 +581,20 @@ class Exporter:
                 )
             )
 
+    @callback
+    def _unsubscribe(self) -> None:
+        for unsub in self._unsubs:
+            unsub()
+        self._unsubs.clear()
+
     def _start_client(self) -> None:
         b = self.broker
-        self.client = new_client(b, f"ha_{self.alias}_batch_export")
+        # persistent session: tells after a reconnect whether the broker still has our data
+        self.client = new_client(b, f"ha_{self.alias}_batch_export", clean_session=False)
+        self.client.will_set(self.status_topic, "offline", qos=1, retain=True)
         self.client.on_connect = self._on_connect
         self.client.on_disconnect = self._on_disconnect
+        self.client.on_publish = self._on_publish
         self.client.reconnect_delay_set(min_delay=1, max_delay=120)
         self.client.connect_async(b["host"], b["port"], keepalive=60)
         self.client.loop_start()
@@ -523,21 +615,50 @@ class Exporter:
     @callback
     def _flush(self, entities: list[str]) -> None:
         if not self.connected:
-            return  # latest values stay pending, everything resent on reconnect
+            return  # latest values stay pending until the connection is back
         for ent in entities:
             st = self.pending.pop(ent, None)
             if st is None or self.sent.get(ent) == st.state:
                 continue
+            if ent not in self.published:
+                self.published[ent] = None
+                self._save_published()
             if ent not in self.disco:
-                self._publish_discovery(ent, st)
-                self.disco.add(ent)
-            self.client.publish(f"{self.alias}/{ent}", st.state, qos=1, retain=True)
+                self._announce(ent, st)
+            self._publish(f"{self.alias}/{ent}", st.state)
             self.sent[ent] = st.state
 
-    def _publish_discovery(self, ent: str, st) -> None:
-        a = st.attributes
+    def _config_topic(self, ent: str) -> str:
         domain, obj = ent.split(".", 1)
         node = f"{self.alias}_{obj}" if domain == "sensor" else f"{self.alias}_{domain}_{obj}"
+        return f"{self.prefix}/sensor/{node}/config"
+
+    def _announce_status(self) -> None:
+        """Connectivity sensor of this source; entities keep their last value when offline."""
+        self._publish_config(
+            "",
+            f"{self.prefix}/binary_sensor/{self.alias}_connection/config",
+            {
+                "unique_id": f"{self.alias}_connection",
+                "default_entity_id": f"binary_sensor.{self.alias}_connection",
+                "state_topic": self.status_topic,
+                "payload_on": "online",
+                "payload_off": "offline",
+                "device_class": "connectivity",
+                "entity_category": "diagnostic",
+                "device": self.device,
+            },
+        )
+
+    def _publish_config(self, key: str, topic: str, cfg: dict) -> None:
+        payload = json.dumps(cfg)
+        if self.disco.get(key) != payload:
+            self.disco[key] = payload
+            self._publish(topic, payload)
+
+    def _announce(self, ent: str, st) -> None:
+        a = st.attributes
+        domain, obj = ent.split(".", 1)
         cfg = {
             "name": a.get("friendly_name") or ent,
             "unique_id": f"{self.alias}_{ent}",
@@ -553,23 +674,22 @@ class Exporter:
             cfg["options"] = list(a["options"])
         elif a.get("device_class") == "enum" and a.get("options"):
             cfg["options"] = list(a["options"])
-        self.client.publish(
-            f"{self.prefix}/sensor/{node}/config",
-            json.dumps(cfg),
-            qos=1,
-            retain=True,
-        )
+        self._publish_config(ent, self._config_topic(ent), cfg)
 
     async def async_stop(self) -> None:
         self._stopped = True
-        for unsub in self._unsubs:
-            unsub()
-        self._unsubs.clear()
-        self.connected = False
+        self._unsubscribe()
         await self.hass.async_add_executor_job(self._stop_client)
 
     def _stop_client(self) -> None:
         if self.client is None:
             return
+        if self.connected:  # a clean disconnect does not trigger the last will
+            self.connected = False
+            info = self.client.publish(self.status_topic, "offline", qos=1, retain=True)
+            try:
+                info.wait_for_publish(2)
+            except (RuntimeError, ValueError):
+                pass
         self.client.disconnect()
         self.client.loop_stop()

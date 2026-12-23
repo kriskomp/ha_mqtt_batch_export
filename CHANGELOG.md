@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026.12.23.8
+Topics, names and values of exported entities are unchanged.
+- Less traffic: editing groups or device info keeps the connection and sends only what is new; after a lost connection only changed values are sent (everything if the broker has lost its data).
+- An entity removed from the file is deleted from the broker and disappears from the receiving HA. Moving it to another group, disabling the service, an invalid file or a removed/renamed source delete nothing. Entities removed before this version are not cleaned up.
+- New connectivity sensor `binary_sensor.<alias>_connection` on the receiving HA (topic `mqtt_batch_export/<alias>/status`); the entities keep their last value.
+- README: installation buttons.
+
 ## 2026.12.23.7
 Topics, entity names and values are unchanged.
 - The GUI validates the whole file before saving; nothing is written if it would be invalid (e.g. a wrong device URL). Clear messages instead of a failed dialog for a broken file, changed alias, numeric group names, duplicate keys in `secrets.yaml`.
