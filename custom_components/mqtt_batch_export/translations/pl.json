@@ -1,0 +1,78 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "MQTT Batch Export",
+        "description": "Użyj istniejącego pliku {file} (pozostaje źródłem konfiguracji)."
+      },
+      "new": {
+        "title": "Nowy plik konfiguracji",
+        "description": "Tworzy mqtt_batch_export.yaml. Jeśli podasz użytkownika, dodaj `mqtt_password` do secrets.yaml.",
+        "data": {
+          "alias": "Alias źródła",
+          "host": "Adres brokera",
+          "port": "Port",
+          "username": "Użytkownik",
+          "tls": "TLS"
+        }
+      }
+    },
+    "abort": {
+      "already_configured": "Już skonfigurowano"
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "MQTT Batch Export",
+        "menu_options": {
+          "add_group": "Dodaj grupę",
+          "edit_group": "Edytuj grupę",
+          "remove_group": "Usuń grupy",
+          "device": "Dane urządzenia"
+        }
+      },
+      "add_group": {
+        "title": "Dodaj grupę",
+        "data": {
+          "name": "Nazwa grupy",
+          "interval": "Interwał",
+          "entities": "Encje"
+        }
+      },
+      "edit_group": {
+        "title": "Edytuj grupę",
+        "data": {
+          "group": "Grupa"
+        }
+      },
+      "edit_group_form": {
+        "title": "Grupa {group}",
+        "data": {
+          "interval": "Interwał",
+          "entities": "Encje"
+        }
+      },
+      "remove_group": {
+        "title": "Usuń grupy",
+        "data": {
+          "groups": "Grupy"
+        }
+      },
+      "device": {
+        "title": "Dane urządzenia",
+        "data": {
+          "manufacturer": "Producent",
+          "model": "Model",
+          "configuration_url": "Adres konfiguracji"
+        }
+      }
+    },
+    "error": {
+      "name_exists": "Nazwa pusta lub już użyta"
+    },
+    "abort": {
+      "no_groups": "Brak grup w pliku"
+    }
+  }
+}

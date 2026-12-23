@@ -21,8 +21,10 @@ groups:
   pstryk: {interval: 60, entities: [sensor.pstryk_total_buy_cost]}
   inverter: {interval: 30, entities: [sensor.solax_...]}
 ```
-`sw_version` of the device is the integration version. Restart HA after changing the file.
+`sw_version` of the device is the integration version. The file is the single source of truth and is reloaded automatically (~10 s) when it changes; an invalid file is ignored and the previous config keeps running.
+
+**GUI:** Settings → Devices & services → Add integration → *MQTT Batch Export* (no line in `configuration.yaml` needed; the old `mqtt_batch_export:` line still works). *Configure* adds, edits and removes groups and sets the device info, and writes them to the same YAML file (comments and `!secret` are kept). Not editable in GUI: alias, broker, password.
 
 `select` and `input_number` are read-only on the receiver (shown as `sensor`; `select` as enum with its options).
 
-Not yet: writing back (commands), other domains, attributes, availability/heartbeat, tests.
+Not yet: alias/broker in GUI, writing back (commands), other domains, attributes, availability/heartbeat, tests.

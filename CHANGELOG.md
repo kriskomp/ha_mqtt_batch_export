@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026.12.23.1
+- Config flow: groups and device info editable in the GUI, written to `mqtt_batch_export.yaml` (YAML stays the source of truth, `configuration.yaml` line still works).
+- File changes are picked up automatically; unchanged config does not reconnect.
+
 ## 2026.11.30.1
 - Export `select.*` (as enum sensor with options) and `input_number.*` (as sensor with unit), read-only.
 

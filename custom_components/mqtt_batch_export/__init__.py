@@ -1,6 +1,7 @@
 """MQTT Batch Export: one-way export of selected entities to a remote MQTT broker."""
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from collections import defaultdict
@@ -16,6 +17,7 @@ from homeassistant.const import (
     STATE_UNAVAILABLE,
     STATE_UNKNOWN,
 )
+from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import CoreState, Event, HomeAssistant, callback
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.event import (
@@ -32,6 +34,14 @@ DOMAIN = "mqtt_batch_export"
 CONFIG_FILE = "mqtt_batch_export.yaml"
 CONFIG_SCHEMA = cv.empty_config_schema(DOMAIN)
 DOMAINS = ("sensor", "select", "input_number")  # all appear as read-only sensors on the receiver
+
+GROUP_SCHEMA = vol.Schema(
+    {
+        vol.Required("interval"): vol.All(vol.Coerce(int), vol.Range(min=1)),
+        vol.Required("entities"): vol.All(cv.ensure_list, [cv.entity_id]),
+    }
+)
+WATCH_INTERVAL = 10  # seconds between checks whether the YAML file changed
 
 FILE_SCHEMA = vol.Schema(
     {
@@ -53,14 +63,7 @@ FILE_SCHEMA = vol.Schema(
                 vol.Optional("configuration_url"): cv.url,
             }
         ),
-        vol.Required("groups"): {
-            cv.string: vol.Schema(
-                {
-                    vol.Required("interval"): vol.All(vol.Coerce(int), vol.Range(min=1)),
-                    vol.Required("entities"): vol.All(cv.ensure_list, [cv.entity_id]),
-                }
-            )
-        },
+        vol.Required("groups"): {cv.string: GROUP_SCHEMA},
     }
 )
 
@@ -71,27 +74,105 @@ def _load(hass: HomeAssistant) -> dict:
     return FILE_SCHEMA(raw)
 
 
+class Manager:
+    """Owns the exporter. The YAML file is the single source of truth: it is
+    (re)loaded on start, when the file changes on disk and after GUI edits."""
+
+    def __init__(self, hass: HomeAssistant) -> None:
+        self.hass = hass
+        self.exporter: Exporter | None = None
+        self._cfg: dict | None = None
+        self._mtime: float | None = None
+        self._unsubs: list = []
+        self._lock = asyncio.Lock()
+
+    def _mtime_now(self) -> float | None:
+        try:
+            return Path(self.hass.config.path(CONFIG_FILE)).stat().st_mtime
+        except OSError:
+            return None
+
+    async def async_start(self) -> None:
+        async def _go(_: Event | None = None) -> None:
+            await self.async_reload()
+            self._unsubs.append(
+                async_track_time_interval(
+                    self.hass, self._poll, timedelta(seconds=WATCH_INTERVAL)
+                )
+            )
+
+        if self.hass.state is CoreState.running:
+            await _go()
+        else:
+            self.hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STARTED, _go)
+        self.hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, self.async_stop)
+
+    async def _poll(self, _now) -> None:
+        if await self.hass.async_add_executor_job(self._mtime_now) != self._mtime:
+            _LOGGER.info("%s changed, reloading", CONFIG_FILE)
+            await self.async_reload()
+
+    async def async_reload(self) -> None:
+        async with self._lock:
+            self._mtime = await self.hass.async_add_executor_job(self._mtime_now)
+            try:
+                cfg = await self.hass.async_add_executor_job(_load, self.hass)
+            except Exception as err:  # noqa: BLE001
+                _LOGGER.error(
+                    "Cannot load %s: %s%s",
+                    CONFIG_FILE,
+                    err,
+                    " (keeping previous configuration)" if self.exporter else "",
+                )
+                return
+            if cfg == self._cfg:
+                return  # touched or comments changed only: no reconnect, nothing resent
+            await self._stop_exporter()
+            self._cfg = cfg
+            integration = await async_get_integration(self.hass, DOMAIN)
+            exporter = Exporter(self.hass, cfg, str(integration.version))
+            if not exporter.interval_of:
+                _LOGGER.warning("No entities configured, nothing to export")
+                return
+            self.exporter = exporter
+            await exporter.async_start()
+
+    async def _stop_exporter(self) -> None:
+        if self.exporter:
+            await self.exporter.async_stop()
+            self.exporter = None
+
+    async def async_stop(self, _: Event | None = None) -> None:
+        for unsub in self._unsubs:
+            unsub()
+        self._unsubs.clear()
+        await self._stop_exporter()
+
+
+async def _ensure_manager(hass: HomeAssistant) -> Manager:
+    data = hass.data[DOMAIN]
+    if "manager" not in data:
+        data["manager"] = Manager(hass)
+        await data["manager"].async_start()
+    return data["manager"]
+
+
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
-    try:
-        cfg = await hass.async_add_executor_job(_load, hass)
-    except Exception as err:  # noqa: BLE001
-        _LOGGER.error("Cannot load %s: %s", CONFIG_FILE, err)
-        return False
+    hass.data[DOMAIN] = {"yaml": DOMAIN in config}
+    if DOMAIN in config:  # `mqtt_batch_export:` line in configuration.yaml, as before
+        await _ensure_manager(hass)
+    return True
 
-    integration = await async_get_integration(hass, DOMAIN)
-    exporter = Exporter(hass, cfg, str(integration.version))
-    if not exporter.interval_of:
-        _LOGGER.warning("No sensor entities configured, nothing to export")
-        return True
 
-    async def _start(_: Event | None = None) -> None:
-        await exporter.async_start()
+async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    await _ensure_manager(hass)
+    return True
 
-    if hass.state is CoreState.running:
-        await _start()
-    else:
-        hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STARTED, _start)
-    hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, exporter.async_stop)
+
+async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    data = hass.data[DOMAIN]
+    if not data["yaml"] and "manager" in data:
+        await data.pop("manager").async_stop()
     return True
 
 
