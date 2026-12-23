@@ -19,6 +19,9 @@ TITLE = "MQTT Batch Export"
 ENTITIES = selector.EntitySelector(
     selector.EntitySelectorConfig(domain=list(DOMAINS), multiple=True)
 )
+PASSWORD = selector.TextSelector(
+    selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
+)
 INTERVAL = selector.NumberSelector(
     selector.NumberSelectorConfig(
         min=1, max=86400, step=1, mode=selector.NumberSelectorMode.BOX, unit_of_measurement="s"
@@ -76,6 +79,8 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             alias = user_input["alias"].strip().lower()
             if not re.fullmatch(r"[a-z0-9_]+", alias):
                 errors["alias"] = "bad_alias"
+            elif user_input.get("username") and not user_input.get("password"):
+                errors["password"] = "password_required"
             else:
                 file = (
                     CONFIG_FILE
@@ -96,8 +101,15 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                         f"  port: {int(user_input['port'])}",
                     ]
                     if user_input.get("username"):
+                        key = f"mqtt_batch_export_{alias}_password"
                         lines.append(f"  username: {json.dumps(user_input['username'])}")
-                        lines.append("  password: !secret mqtt_password")
+                        lines.append(f"  password: !secret {key}")
+                        await self.hass.async_add_executor_job(
+                            file_edit.set_secret,
+                            self.hass.config.path("secrets.yaml"),
+                            key,
+                            user_input["password"],
+                        )
                     lines.append(f"  tls: {'true' if user_input['tls'] else 'false'}")
                     lines.append("groups: {}")
                     await self.hass.async_add_executor_job(
@@ -112,6 +124,7 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     vol.Required("host"): str,
                     vol.Required("port", default=1883): int,
                     vol.Optional("username"): str,
+                    vol.Optional("password"): PASSWORD,
                     vol.Required("tls", default=False): bool,
                 }
             ),
@@ -146,7 +159,7 @@ class OptionsFlow(config_entries.OptionsFlow):
     async def async_step_init(self, user_input: dict[str, Any] | None = None):
         return self.async_show_menu(
             step_id="init",
-            menu_options=["add_group", "edit_group", "remove_group", "device", "done"],
+            menu_options=["add_group", "edit_group", "remove_group", "device", "password", "done"],
         )
 
     async def async_step_done(self, user_input: dict[str, Any] | None = None):
@@ -155,15 +168,20 @@ class OptionsFlow(config_entries.OptionsFlow):
     async def async_step_add_group(self, user_input: dict[str, Any] | None = None):
         errors: dict[str, str] = {}
         if user_input is not None:
-            name = user_input["name"].strip()
+            if user_input.get("back"):
+                return await self.async_step_init()
+            name = (user_input.get("name") or "").strip()
+            entities = user_input.get("entities") or []
             existing = await self.hass.async_add_executor_job(file_edit.read_groups, self._path)
             if not name or name in existing:
                 errors["name"] = "name_exists"
-            else:
+            if not entities:
+                errors["entities"] = "no_entities"
+            if not errors:
                 def change(data):
                     data["groups"][name] = {
                         "interval": int(user_input["interval"]),
-                        "entities": file_edit.flow_list(user_input["entities"]),
+                        "entities": file_edit.flow_list(entities),
                     }
 
                 await self._save(change)
@@ -172,9 +190,10 @@ class OptionsFlow(config_entries.OptionsFlow):
             step_id="add_group",
             data_schema=vol.Schema(
                 {
-                    vol.Required("name"): str,
+                    vol.Optional("name"): str,
                     vol.Required("interval", default=60): INTERVAL,
-                    vol.Required("entities", default=[]): ENTITIES,
+                    vol.Optional("entities", default=[]): ENTITIES,
+                    vol.Optional("back", default=False): bool,
                 }
             ),
             errors=errors,
@@ -197,6 +216,9 @@ class OptionsFlow(config_entries.OptionsFlow):
     async def async_step_edit_group_form(self, user_input: dict[str, Any] | None = None):
         name = self._group
         if user_input is not None:
+            if user_input.get("back"):
+                return await self.async_step_init()
+
             def change(data):
                 g = data["groups"][name]
                 g["interval"] = int(user_input["interval"])
@@ -211,6 +233,7 @@ class OptionsFlow(config_entries.OptionsFlow):
                 {
                     vol.Required("interval", default=current["interval"]): INTERVAL,
                     vol.Required("entities", default=current["entities"]): ENTITIES,
+                    vol.Optional("back", default=False): bool,
                 }
             ),
             description_placeholders={"group": name},
@@ -221,24 +244,25 @@ class OptionsFlow(config_entries.OptionsFlow):
         if not groups:
             return self.async_abort(reason="no_groups")
         if user_input is not None:
-            if BACK in user_input["groups"]:
+            name = user_input["group"]
+            if name == BACK:
                 return await self.async_step_init()
 
             def change(data):
-                for n in user_input["groups"]:
-                    data["groups"].pop(n, None)
+                data["groups"].pop(name, None)
 
             await self._save(change)
             return await self.async_step_init()
         return self.async_show_form(
             step_id="remove_group",
-            data_schema=vol.Schema(
-                {vol.Required("groups"): _group_select(list(groups), self._back, multiple=True)}
-            ),
+            data_schema=vol.Schema({vol.Required("group"): _group_select(list(groups), self._back)}),
         )
 
     async def async_step_device(self, user_input: dict[str, Any] | None = None):
         if user_input is not None:
+            if user_input.get("back"):
+                return await self.async_step_init()
+
             def change(data):
                 dev = data.get("device")
                 if dev is None:
@@ -262,6 +286,39 @@ class OptionsFlow(config_entries.OptionsFlow):
                     vol.Optional("manufacturer", description={"suggested_value": cur.get("manufacturer")}): str,
                     vol.Optional("model", description={"suggested_value": cur.get("model")}): str,
                     vol.Optional("configuration_url", description={"suggested_value": cur.get("configuration_url")}): str,
+                    vol.Optional("back", default=False): bool,
                 }
             ),
+        )
+
+    async def async_step_password(self, user_input: dict[str, Any] | None = None):
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            if user_input.get("back"):
+                return await self.async_step_init()
+            if not user_input.get("password"):
+                errors["password"] = "password_required"
+            else:
+                err = await self.hass.async_add_executor_job(
+                    file_edit.set_password,
+                    self.hass.config.config_dir,
+                    self._file,
+                    user_input["password"],
+                )
+                if err:
+                    errors["base"] = err
+                else:
+                    manager = self.hass.data.get(DOMAIN, {}).get("managers", {}).get(self._file)
+                    if manager:
+                        await manager.async_reload()
+                    return await self.async_step_init()
+        return self.async_show_form(
+            step_id="password",
+            data_schema=vol.Schema(
+                {
+                    vol.Optional("password"): PASSWORD,
+                    vol.Optional("back", default=False): bool,
+                }
+            ),
+            errors=errors,
         )

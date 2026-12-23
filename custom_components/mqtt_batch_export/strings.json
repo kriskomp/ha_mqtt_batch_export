@@ -7,13 +7,14 @@
       },
       "new": {
         "title": "New configuration file",
-        "description": "Creates a new YAML file for this source. If a username is given, add `mqtt_password` to secrets.yaml.",
+        "description": "Creates a new YAML file for this source; the password goes to secrets.yaml.",
         "data": {
           "alias": "Source alias",
           "host": "Broker host",
           "port": "Port",
           "username": "Username",
-          "tls": "TLS"
+          "tls": "TLS",
+          "password": "Password"
         }
       }
     },
@@ -22,7 +23,8 @@
     },
     "error": {
       "bad_alias": "Use lowercase letters, digits and _",
-      "file_exists": "A file for this alias already exists"
+      "file_exists": "A file for this alias already exists",
+      "password_required": "Enter the password"
     }
   },
   "options": {
@@ -34,7 +36,8 @@
           "edit_group": "Edit group",
           "remove_group": "Remove groups",
           "device": "Device info",
-          "done": "Done"
+          "done": "Done",
+          "password": "Broker password"
         }
       },
       "add_group": {
@@ -42,7 +45,8 @@
         "data": {
           "name": "Group name",
           "interval": "Interval",
-          "entities": "Entities"
+          "entities": "Entities",
+          "back": "← Back (don't save)"
         }
       },
       "edit_group": {
@@ -55,13 +59,14 @@
         "title": "Group {group}",
         "data": {
           "interval": "Interval",
-          "entities": "Entities"
+          "entities": "Entities",
+          "back": "← Back (don't save)"
         }
       },
       "remove_group": {
-        "title": "Remove groups",
+        "title": "Remove group",
         "data": {
-          "groups": "Groups"
+          "group": "Group"
         }
       },
       "device": {
@@ -69,12 +74,24 @@
         "data": {
           "manufacturer": "Manufacturer",
           "model": "Model",
-          "configuration_url": "Configuration URL"
+          "configuration_url": "Configuration URL",
+          "back": "← Back (don't save)"
+        }
+      },
+      "password": {
+        "title": "Broker password",
+        "description": "Saved to secrets.yaml (the YAML keeps a `!secret` reference).",
+        "data": {
+          "password": "Password",
+          "back": "← Back (don't save)"
         }
       }
     },
     "error": {
-      "name_exists": "Name empty or already used"
+      "name_exists": "Name empty or already used",
+      "no_entities": "Pick at least one entity",
+      "password_required": "Enter the password",
+      "no_username": "Set broker.username in the YAML file first"
     },
     "abort": {
       "no_groups": "No groups in the file"
