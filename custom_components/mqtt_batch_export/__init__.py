@@ -43,7 +43,7 @@ GROUP_SCHEMA = vol.Schema(
 )
 WATCH_INTERVAL = 10  # seconds between checks whether the YAML file changed
 
-FILE_SCHEMA = vol.Schema(
+SOURCE_SCHEMA = vol.Schema(
     {
         vol.Required("alias"): cv.slug,
         vol.Required("broker"): vol.Schema(
@@ -68,10 +68,25 @@ FILE_SCHEMA = vol.Schema(
 )
 
 
-def _load(hass: HomeAssistant, file: str = CONFIG_FILE) -> dict:
+def parse_sources(raw: dict | None) -> list[dict]:
+    """Top-level keys = main source (as before), optional `sources:` list = additional brokers."""
+    raw = dict(raw or {})
+    extra = raw.pop("sources", None) or []
+    if not isinstance(extra, list):
+        raise vol.Invalid("`sources` must be a list")
+    sources = ([SOURCE_SCHEMA(raw)] if raw else []) + [SOURCE_SCHEMA(s) for s in extra]
+    aliases = [s["alias"] for s in sources]
+    if not sources:
+        raise vol.Invalid("no source defined")
+    if len(set(aliases)) != len(aliases):
+        raise vol.Invalid("aliases must be unique")
+    return sources
+
+
+def _load(hass: HomeAssistant, file: str = CONFIG_FILE) -> list[dict]:
     path = Path(hass.config.path(file))
     raw = load_yaml_dict(str(path), Secrets(Path(hass.config.config_dir)))
-    return FILE_SCHEMA(raw)
+    return parse_sources(raw)
 
 
 class Manager:
@@ -81,8 +96,8 @@ class Manager:
     def __init__(self, hass: HomeAssistant, file: str) -> None:
         self.hass = hass
         self.file = file
-        self.exporter: Exporter | None = None
-        self._cfg: dict | None = None
+        self.exporters: dict[str, Exporter] = {}
+        self._cfgs: dict[str, dict] = {}
         self._mtime: float | None = None
         self._unsubs: list = []
         self._lock = asyncio.Lock()
@@ -117,37 +132,41 @@ class Manager:
         async with self._lock:
             self._mtime = await self.hass.async_add_executor_job(self._mtime_now)
             try:
-                cfg = await self.hass.async_add_executor_job(_load, self.hass, self.file)
+                loaded = await self.hass.async_add_executor_job(_load, self.hass, self.file)
             except Exception as err:  # noqa: BLE001
                 _LOGGER.error(
                     "Cannot load %s: %s%s",
                     self.file,
                     err,
-                    " (keeping previous configuration)" if self.exporter else "",
+                    " (keeping previous configuration)" if self._cfgs else "",
                 )
                 return
-            if cfg == self._cfg:
-                return  # touched or comments changed only: no reconnect, nothing resent
-            await self._stop_exporter()
-            self._cfg = cfg
+            cfgs = {c["alias"]: c for c in loaded}
             integration = await async_get_integration(self.hass, DOMAIN)
-            exporter = Exporter(self.hass, cfg, str(integration.version))
-            if not exporter.interval_of:
-                _LOGGER.warning("No entities configured, nothing to export")
-                return
-            self.exporter = exporter
-            await exporter.async_start()
+            for alias in list(self.exporters):
+                if cfgs.get(alias) != self._cfgs.get(alias):
+                    await self.exporters.pop(alias).async_stop()
+            for alias, cfg in cfgs.items():
+                if self._cfgs.get(alias) == cfg:
+                    continue  # unchanged (comments only): no reconnect, nothing resent
+                exporter = Exporter(self.hass, cfg, str(integration.version))
+                if not exporter.interval_of:
+                    _LOGGER.warning("%s: no entities configured, nothing to export", alias)
+                    continue
+                self.exporters[alias] = exporter
+                await exporter.async_start()
+            self._cfgs = cfgs
 
-    async def _stop_exporter(self) -> None:
-        if self.exporter:
-            await self.exporter.async_stop()
-            self.exporter = None
+    async def _stop_exporters(self) -> None:
+        for alias in list(self.exporters):
+            await self.exporters.pop(alias).async_stop()
+        self._cfgs = {}
 
     async def async_stop(self, _: Event | None = None) -> None:
         for unsub in self._unsubs:
             unsub()
         self._unsubs.clear()
-        await self._stop_exporter()
+        await self._stop_exporters()
 
 
 async def _ensure_manager(hass: HomeAssistant, file: str) -> Manager:
@@ -166,17 +185,21 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 
 
 async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    if entry.version == 1:  # single-instance entry -> one entry per YAML file
-        title = entry.title
+    if entry.version < 3:  # one entry per source (alias) in the one YAML file
+        file = entry.data.get("file", CONFIG_FILE)
+        alias, title = "", entry.title
         try:
             from .file_edit import read_meta
 
-            path = hass.config.path(CONFIG_FILE)
-            title = (await hass.async_add_executor_job(read_meta, path))[1]
+            alias, title = await hass.async_add_executor_job(
+                read_meta, hass.config.path(file), None
+            )
         except Exception as err:  # noqa: BLE001
-            _LOGGER.warning("Cannot read title from %s: %s", CONFIG_FILE, err)
+            _LOGGER.warning("Cannot read %s: %s", file, err)
+        if not alias:
+            return False
         hass.config_entries.async_update_entry(
-            entry, data={"file": CONFIG_FILE}, unique_id=CONFIG_FILE, title=title, version=2
+            entry, data={"file": file, "alias": alias}, unique_id=alias, title=title, version=3
         )
     return True
 
@@ -189,9 +212,30 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     data = hass.data[DOMAIN]
     file = entry.data["file"]
-    if not (data["yaml"] and file == CONFIG_FILE) and file in data["managers"]:
+    others = [
+        e
+        for e in hass.config_entries.async_entries(DOMAIN)
+        if e.entry_id != entry.entry_id and e.state.value == "loaded" and e.data["file"] == file
+    ]
+    if not others and not (data["yaml"] and file == CONFIG_FILE) and file in data["managers"]:
         await data["managers"].pop(file).async_stop()
     return True
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Removing an additional service drops its section from the YAML file (main source stays)."""
+    from .file_edit import remove_source
+
+    try:
+        removed = await hass.async_add_executor_job(
+            remove_source, hass.config.path(entry.data["file"]), entry.data["alias"]
+        )
+    except Exception as err:  # noqa: BLE001
+        _LOGGER.warning("Cannot update %s: %s", entry.data["file"], err)
+        return
+    manager = hass.data.get(DOMAIN, {}).get("managers", {}).get(entry.data["file"])
+    if removed and manager:
+        await manager.async_reload()
 
 
 class Exporter:

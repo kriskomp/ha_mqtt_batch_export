@@ -1,7 +1,7 @@
 # Changelog
 
-## 2026.12.23.3
-- Config flow: GUI on top of the YAML file (groups, device info), auto-reload on file change; one entry per YAML file (several sources/brokers), entry named after the device model (`HA <alias>` by default); *Back* in every options step, *Done* in the menu; broker password set in the GUI (written to `secrets.yaml`, YAML keeps `!secret`). `configuration.yaml` line still works.
+## 2026.12.23.4
+- Config flow: GUI on top of the YAML file (groups, device info, broker password), auto-reload on file change, *Back* in every options step. One YAML file for all brokers: top-level keys = main source (unchanged), extra brokers in an optional `sources:` list; one service per source, named after the device model (`HA <alias>` by default). Passwords stay `!secret` (an existing reference keeps its key; new ones go to `secrets.yaml` as `mqtt_batch_export_<alias>_password`). Removing a service drops its `sources:` entry (the main source is never removed). `configuration.yaml` line still works.
 
 ## 2026.11.30.1
 - Export `select.*` (as enum sensor with options) and `input_number.*` (as sensor with unit), read-only.

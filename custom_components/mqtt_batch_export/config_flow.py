@@ -1,7 +1,6 @@
 """Config flow: GUI on top of mqtt_batch_export.yaml (the file stays the source of truth)."""
 from __future__ import annotations
 
-import json
 import re
 from pathlib import Path
 from typing import Any
@@ -42,80 +41,86 @@ def _group_select(names: list[str], back_label: str | None = None, multiple: boo
 
 
 class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
-    VERSION = 2
+    VERSION = 3
 
     @staticmethod
     @callback
     def async_get_options_flow(config_entry) -> OptionsFlow:
         return OptionsFlow()
 
-    def _used_files(self) -> set[str]:
-        return {e.data.get("file") for e in self._async_current_entries()}
+    def _used_aliases(self) -> set[str]:
+        return {e.data.get("alias") for e in self._async_current_entries()}
+
+    async def _file_aliases(self) -> list[str]:
+        path = self.hass.config.path(CONFIG_FILE)
+        if not await self.hass.async_add_executor_job(Path(path).exists):
+            return []
+        try:
+            return await self.hass.async_add_executor_job(file_edit.list_aliases, path)
+        except Exception:  # noqa: BLE001
+            return []
 
     async def async_step_user(self, user_input: dict[str, Any] | None = None):
-        """Existing default file not yet used by an entry: offer it, else create a new file."""
-        path = self.hass.config.path(CONFIG_FILE)
-        if CONFIG_FILE not in self._used_files() and await self.hass.async_add_executor_job(
-            Path(path).exists
-        ):
-            if user_input is not None:
-                return await self._create(CONFIG_FILE)
-            return self.async_show_form(
-                step_id="user", description_placeholders={"file": CONFIG_FILE}
-            )
-        return await self.async_step_new()
+        """Sources already in the YAML file but without a service: offer them, else add a new one."""
+        free = [a for a in await self._file_aliases() if a not in self._used_aliases()]
+        if not free:
+            return await self.async_step_new()
+        return self.async_show_menu(step_id="user", menu_options=["adopt", "new"])
 
-    async def _create(self, file: str):
-        await self.async_set_unique_id(file)
+    async def async_step_adopt(self, user_input: dict[str, Any] | None = None):
+        free = [a for a in await self._file_aliases() if a not in self._used_aliases()]
+        if user_input is not None:
+            return await self._create(user_input["alias"])
+        return self.async_show_form(
+            step_id="adopt",
+            data_schema=vol.Schema(
+                {
+                    vol.Required("alias", default=free[0]): selector.SelectSelector(
+                        selector.SelectSelectorConfig(options=free)
+                    )
+                }
+            ),
+        )
+
+    async def _create(self, alias: str):
+        await self.async_set_unique_id(alias)
         self._abort_if_unique_id_configured()
-        path = self.hass.config.path(file)
-        _, title = await self.hass.async_add_executor_job(file_edit.read_meta, path)
-        return self.async_create_entry(title=title, data={"file": file})
+        _, title = await self.hass.async_add_executor_job(
+            file_edit.read_meta, self.hass.config.path(CONFIG_FILE), alias
+        )
+        return self.async_create_entry(title=title, data={"file": CONFIG_FILE, "alias": alias})
 
     async def async_step_new(self, user_input: dict[str, Any] | None = None):
-        """New source: create its own YAML file. The password stays a !secret reference."""
+        """New source (broker): added to the one YAML file; the password goes to secrets.yaml."""
         errors: dict[str, str] = {}
         if user_input is not None:
             alias = user_input["alias"].strip().lower()
             if not re.fullmatch(r"[a-z0-9_]+", alias):
                 errors["alias"] = "bad_alias"
+            elif alias in await self._file_aliases():
+                errors["alias"] = "alias_exists"
             elif user_input.get("username") and not user_input.get("password"):
                 errors["password"] = "password_required"
             else:
-                file = (
-                    CONFIG_FILE
-                    if CONFIG_FILE not in self._used_files()
-                    and not await self.hass.async_add_executor_job(
-                        Path(self.hass.config.path(CONFIG_FILE)).exists
-                    )
-                    else f"mqtt_batch_export_{alias}.yaml"
-                )
-                path = self.hass.config.path(file)
-                if await self.hass.async_add_executor_job(Path(path).exists):
-                    errors["alias"] = "file_exists"
-                else:
-                    lines = [
-                        f"alias: {alias}",
-                        "broker:",
-                        f"  host: {json.dumps(user_input['host'])}",
-                        f"  port: {int(user_input['port'])}",
-                    ]
-                    if user_input.get("username"):
-                        key = f"mqtt_batch_export_{alias}_password"
-                        lines.append(f"  username: {json.dumps(user_input['username'])}")
-                        lines.append(f"  password: !secret {key}")
-                        await self.hass.async_add_executor_job(
-                            file_edit.set_secret,
-                            self.hass.config.path("secrets.yaml"),
-                            key,
-                            user_input["password"],
-                        )
-                    lines.append(f"  tls: {'true' if user_input['tls'] else 'false'}")
-                    lines.append("groups: {}")
+                path = self.hass.config.path(CONFIG_FILE)
+                username = user_input.get("username")
+                if username:
                     await self.hass.async_add_executor_job(
-                        Path(path).write_text, "\n".join(lines) + "\n", "utf-8"
+                        file_edit.set_secret,
+                        self.hass.config.path("secrets.yaml"),
+                        file_edit.secret_key(alias),
+                        user_input["password"],
                     )
-                    return await self._create(file)
+                await self.hass.async_add_executor_job(
+                    file_edit.add_source,
+                    path,
+                    alias,
+                    user_input["host"],
+                    int(user_input["port"]),
+                    username,
+                    user_input["tls"],
+                )
+                return await self._create(alias)
         return self.async_show_form(
             step_id="new",
             data_schema=vol.Schema(
@@ -143,6 +148,10 @@ class OptionsFlow(config_entries.OptionsFlow):
         return self.config_entry.data["file"]
 
     @property
+    def _alias(self) -> str:
+        return self.config_entry.data["alias"]
+
+    @property
     def _path(self) -> str:
         return self.hass.config.path(self._file)
 
@@ -151,7 +160,7 @@ class OptionsFlow(config_entries.OptionsFlow):
         return "← Wstecz" if self.hass.config.language.startswith("pl") else "← Back"
 
     async def _save(self, change) -> None:
-        await self.hass.async_add_executor_job(file_edit.edit, self._path, change)
+        await self.hass.async_add_executor_job(file_edit.edit, self._path, self._alias, change)
         manager = self.hass.data.get(DOMAIN, {}).get("managers", {}).get(self._file)
         if manager:
             await manager.async_reload()
@@ -172,7 +181,7 @@ class OptionsFlow(config_entries.OptionsFlow):
                 return await self.async_step_init()
             name = (user_input.get("name") or "").strip()
             entities = user_input.get("entities") or []
-            existing = await self.hass.async_add_executor_job(file_edit.read_groups, self._path)
+            existing = await self.hass.async_add_executor_job(file_edit.read_groups, self._path, self._alias)
             if not name or name in existing:
                 errors["name"] = "name_exists"
             if not entities:
@@ -200,7 +209,7 @@ class OptionsFlow(config_entries.OptionsFlow):
         )
 
     async def async_step_edit_group(self, user_input: dict[str, Any] | None = None):
-        groups = await self.hass.async_add_executor_job(file_edit.read_groups, self._path)
+        groups = await self.hass.async_add_executor_job(file_edit.read_groups, self._path, self._alias)
         if not groups:
             return self.async_abort(reason="no_groups")
         if user_input is not None:
@@ -226,7 +235,7 @@ class OptionsFlow(config_entries.OptionsFlow):
 
             await self._save(change)
             return await self.async_step_init()
-        current = (await self.hass.async_add_executor_job(file_edit.read_groups, self._path))[name]
+        current = (await self.hass.async_add_executor_job(file_edit.read_groups, self._path, self._alias))[name]
         return self.async_show_form(
             step_id="edit_group_form",
             data_schema=vol.Schema(
@@ -240,7 +249,7 @@ class OptionsFlow(config_entries.OptionsFlow):
         )
 
     async def async_step_remove_group(self, user_input: dict[str, Any] | None = None):
-        groups = await self.hass.async_add_executor_job(file_edit.read_groups, self._path)
+        groups = await self.hass.async_add_executor_job(file_edit.read_groups, self._path, self._alias)
         if not groups:
             return self.async_abort(reason="no_groups")
         if user_input is not None:
@@ -278,7 +287,7 @@ class OptionsFlow(config_entries.OptionsFlow):
 
             await self._save(change)
             return await self.async_step_init()
-        cur = await self.hass.async_add_executor_job(file_edit.read_device, self._path)
+        cur = await self.hass.async_add_executor_job(file_edit.read_device, self._path, self._alias)
         return self.async_show_form(
             step_id="device",
             data_schema=vol.Schema(
@@ -303,6 +312,7 @@ class OptionsFlow(config_entries.OptionsFlow):
                     file_edit.set_password,
                     self.hass.config.config_dir,
                     self._file,
+                    self._alias,
                     user_input["password"],
                 )
                 if err:

@@ -3,11 +3,14 @@
     "step": {
       "user": {
         "title": "MQTT Batch Export",
-        "description": "Use the existing {file} (it stays the source of truth)."
+        "menu_options": {
+          "adopt": "Use a source already in the YAML file",
+          "new": "Add a new broker"
+        }
       },
       "new": {
-        "title": "New configuration file",
-        "description": "Creates a new YAML file for this source; the password goes to secrets.yaml.",
+        "title": "New broker",
+        "description": "Added to mqtt_batch_export.yaml; the password goes to secrets.yaml.",
         "data": {
           "alias": "Source alias",
           "host": "Broker host",
@@ -16,6 +19,12 @@
           "tls": "TLS",
           "password": "Password"
         }
+      },
+      "adopt": {
+        "title": "Source from the YAML file",
+        "data": {
+          "alias": "Source alias"
+        }
       }
     },
     "abort": {
@@ -23,8 +32,8 @@
     },
     "error": {
       "bad_alias": "Use lowercase letters, digits and _",
-      "file_exists": "A file for this alias already exists",
-      "password_required": "Enter the password"
+      "password_required": "Enter the password",
+      "alias_exists": "This alias is already in the file"
     }
   },
   "options": {
