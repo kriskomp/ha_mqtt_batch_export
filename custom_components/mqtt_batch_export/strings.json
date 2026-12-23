@@ -7,7 +7,7 @@
       },
       "new": {
         "title": "New configuration file",
-        "description": "Creates mqtt_batch_export.yaml. If a username is given, add `mqtt_password` to secrets.yaml.",
+        "description": "Creates a new YAML file for this source. If a username is given, add `mqtt_password` to secrets.yaml.",
         "data": {
           "alias": "Source alias",
           "host": "Broker host",
@@ -19,6 +19,10 @@
     },
     "abort": {
       "already_configured": "Already configured"
+    },
+    "error": {
+      "bad_alias": "Use lowercase letters, digits and _",
+      "file_exists": "A file for this alias already exists"
     }
   },
   "options": {
@@ -29,7 +33,8 @@
           "add_group": "Add group",
           "edit_group": "Edit group",
           "remove_group": "Remove groups",
-          "device": "Device info"
+          "device": "Device info",
+          "done": "Done"
         }
       },
       "add_group": {

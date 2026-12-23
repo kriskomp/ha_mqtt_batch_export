@@ -68,8 +68,8 @@ FILE_SCHEMA = vol.Schema(
 )
 
 
-def _load(hass: HomeAssistant) -> dict:
-    path = Path(hass.config.path(CONFIG_FILE))
+def _load(hass: HomeAssistant, file: str = CONFIG_FILE) -> dict:
+    path = Path(hass.config.path(file))
     raw = load_yaml_dict(str(path), Secrets(Path(hass.config.config_dir)))
     return FILE_SCHEMA(raw)
 
@@ -78,8 +78,9 @@ class Manager:
     """Owns the exporter. The YAML file is the single source of truth: it is
     (re)loaded on start, when the file changes on disk and after GUI edits."""
 
-    def __init__(self, hass: HomeAssistant) -> None:
+    def __init__(self, hass: HomeAssistant, file: str) -> None:
         self.hass = hass
+        self.file = file
         self.exporter: Exporter | None = None
         self._cfg: dict | None = None
         self._mtime: float | None = None
@@ -88,7 +89,7 @@ class Manager:
 
     def _mtime_now(self) -> float | None:
         try:
-            return Path(self.hass.config.path(CONFIG_FILE)).stat().st_mtime
+            return Path(self.hass.config.path(self.file)).stat().st_mtime
         except OSError:
             return None
 
@@ -109,18 +110,18 @@ class Manager:
 
     async def _poll(self, _now) -> None:
         if await self.hass.async_add_executor_job(self._mtime_now) != self._mtime:
-            _LOGGER.info("%s changed, reloading", CONFIG_FILE)
+            _LOGGER.info("%s changed, reloading", self.file)
             await self.async_reload()
 
     async def async_reload(self) -> None:
         async with self._lock:
             self._mtime = await self.hass.async_add_executor_job(self._mtime_now)
             try:
-                cfg = await self.hass.async_add_executor_job(_load, self.hass)
+                cfg = await self.hass.async_add_executor_job(_load, self.hass, self.file)
             except Exception as err:  # noqa: BLE001
                 _LOGGER.error(
                     "Cannot load %s: %s%s",
-                    CONFIG_FILE,
+                    self.file,
                     err,
                     " (keeping previous configuration)" if self.exporter else "",
                 )
@@ -149,30 +150,47 @@ class Manager:
         await self._stop_exporter()
 
 
-async def _ensure_manager(hass: HomeAssistant) -> Manager:
-    data = hass.data[DOMAIN]
-    if "manager" not in data:
-        data["manager"] = Manager(hass)
-        await data["manager"].async_start()
-    return data["manager"]
+async def _ensure_manager(hass: HomeAssistant, file: str) -> Manager:
+    managers = hass.data[DOMAIN]["managers"]
+    if file not in managers:
+        managers[file] = Manager(hass, file)
+        await managers[file].async_start()
+    return managers[file]
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
-    hass.data[DOMAIN] = {"yaml": DOMAIN in config}
+    hass.data[DOMAIN] = {"yaml": DOMAIN in config, "managers": {}}
     if DOMAIN in config:  # `mqtt_batch_export:` line in configuration.yaml, as before
-        await _ensure_manager(hass)
+        await _ensure_manager(hass, CONFIG_FILE)
+    return True
+
+
+async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    if entry.version == 1:  # single-instance entry -> one entry per YAML file
+        title = entry.title
+        try:
+            from .file_edit import read_meta
+
+            path = hass.config.path(CONFIG_FILE)
+            title = (await hass.async_add_executor_job(read_meta, path))[1]
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.warning("Cannot read title from %s: %s", CONFIG_FILE, err)
+        hass.config_entries.async_update_entry(
+            entry, data={"file": CONFIG_FILE}, unique_id=CONFIG_FILE, title=title, version=2
+        )
     return True
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    await _ensure_manager(hass)
+    await _ensure_manager(hass, entry.data["file"])
     return True
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     data = hass.data[DOMAIN]
-    if not data["yaml"] and "manager" in data:
-        await data.pop("manager").async_stop()
+    file = entry.data["file"]
+    if not (data["yaml"] and file == CONFIG_FILE) and file in data["managers"]:
+        await data["managers"].pop(file).async_stop()
     return True
 
 

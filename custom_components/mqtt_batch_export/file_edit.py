@@ -52,3 +52,11 @@ def edit(path: str, change: Callable[[CommentedMap], None]) -> None:
         fh.flush()
         os.fsync(fh.fileno())
     os.replace(tmp, path)
+
+
+def read_meta(path: str) -> tuple[str, str]:
+    """(alias, entry title): device model if set, else `HA <alias>`."""
+    data = _yaml().load(Path(path).read_text(encoding="utf-8")) or {}
+    alias = str(data.get("alias", ""))
+    model = str((data.get("device") or {}).get("model") or "") or f"HA {alias}"
+    return alias, model

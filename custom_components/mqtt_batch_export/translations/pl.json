@@ -7,7 +7,7 @@
       },
       "new": {
         "title": "Nowy plik konfiguracji",
-        "description": "Tworzy mqtt_batch_export.yaml. Jeśli podasz użytkownika, dodaj `mqtt_password` do secrets.yaml.",
+        "description": "Tworzy nowy plik YAML dla tego źródła. Jeśli podasz użytkownika, dodaj `mqtt_password` do secrets.yaml.",
         "data": {
           "alias": "Alias źródła",
           "host": "Adres brokera",
@@ -19,6 +19,10 @@
     },
     "abort": {
       "already_configured": "Już skonfigurowano"
+    },
+    "error": {
+      "bad_alias": "Tylko małe litery, cyfry i _",
+      "file_exists": "Plik dla tego aliasu już istnieje"
     }
   },
   "options": {
@@ -29,7 +33,8 @@
           "add_group": "Dodaj grupę",
           "edit_group": "Edytuj grupę",
           "remove_group": "Usuń grupy",
-          "device": "Dane urządzenia"
+          "device": "Dane urządzenia",
+          "done": "Zakończ"
         }
       },
       "add_group": {
