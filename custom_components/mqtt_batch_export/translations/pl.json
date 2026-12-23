@@ -1,0 +1,109 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "MQTT Batch Export",
+        "menu_options": {
+          "adopt": "Użyj źródła z pliku YAML",
+          "new": "Dodaj nowy broker"
+        }
+      },
+      "new": {
+        "title": "Nowy broker",
+        "description": "Dopisywany do mqtt_batch_export.yaml; hasło trafia do secrets.yaml.",
+        "data": {
+          "alias": "Alias źródła",
+          "host": "Adres brokera",
+          "port": "Port",
+          "username": "Użytkownik",
+          "tls": "TLS",
+          "password": "Hasło"
+        }
+      },
+      "adopt": {
+        "title": "Źródło z pliku YAML",
+        "data": {
+          "alias": "Alias źródła"
+        }
+      }
+    },
+    "abort": {
+      "already_configured": "Już skonfigurowano"
+    },
+    "error": {
+      "bad_alias": "Tylko małe litery, cyfry i _",
+      "password_required": "Podaj hasło",
+      "alias_exists": "Ten alias jest już w pliku"
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "MQTT Batch Export",
+        "menu_options": {
+          "add_group": "Dodaj grupę",
+          "edit_group": "Edytuj grupę",
+          "remove_group": "Usuń grupy",
+          "device": "Dane urządzenia",
+          "done": "Zakończ",
+          "password": "Hasło brokera"
+        }
+      },
+      "add_group": {
+        "title": "Dodaj grupę",
+        "data": {
+          "name": "Nazwa grupy",
+          "interval": "Interwał",
+          "entities": "Encje",
+          "back": "← Wstecz (bez zapisu)"
+        }
+      },
+      "edit_group": {
+        "title": "Edytuj grupę",
+        "data": {
+          "group": "Grupa"
+        }
+      },
+      "edit_group_form": {
+        "title": "Grupa {group}",
+        "data": {
+          "interval": "Interwał",
+          "entities": "Encje",
+          "back": "← Wstecz (bez zapisu)"
+        }
+      },
+      "remove_group": {
+        "title": "Usuń grupę",
+        "data": {
+          "group": "Grupa"
+        }
+      },
+      "device": {
+        "title": "Dane urządzenia",
+        "data": {
+          "manufacturer": "Producent",
+          "model": "Model",
+          "configuration_url": "Adres konfiguracji",
+          "back": "← Wstecz (bez zapisu)"
+        }
+      },
+      "password": {
+        "title": "Hasło brokera",
+        "description": "Zapisywane w secrets.yaml (w YAML zostaje odwołanie `!secret`).",
+        "data": {
+          "password": "Hasło",
+          "back": "← Wstecz (bez zapisu)"
+        }
+      }
+    },
+    "error": {
+      "name_exists": "Nazwa pusta lub już użyta",
+      "no_entities": "Wybierz co najmniej jedną encję",
+      "password_required": "Podaj hasło",
+      "no_username": "Najpierw ustaw broker.username w pliku YAML"
+    },
+    "abort": {
+      "no_groups": "Brak grup w pliku"
+    }
+  }
+}

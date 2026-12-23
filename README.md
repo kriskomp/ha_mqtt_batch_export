@@ -21,8 +21,10 @@ groups:
   pstryk: {interval: 60, entities: [sensor.pstryk_total_buy_cost]}
   inverter: {interval: 30, entities: [sensor.solax_...]}
 ```
-`sw_version` of the device is the integration version. Restart HA after changing the file.
+`sw_version` of the device is the integration version. The file is the single source of truth and is reloaded automatically (~10 s) when it changes; an invalid file is ignored and the previous config keeps running.
 
-`select` and `input_number` are read-only on the receiver (shown as `sensor`; `select` as enum with its options).
+Several brokers: one file. Top-level keys are the main source (as above); additional brokers go to an optional `sources:` list (each entry has the same keys: `alias`, `broker`, `groups`, ...). Aliases must be unique. Entities are sent only to the broker of the source whose group lists them.
 
-Not yet: writing back (commands), other domains, attributes, availability/heartbeat, tests.
+**GUI:** Settings → Devices & services → Add integration → *MQTT Batch Export* (no line in `configuration.yaml` needed; the old `mqtt_batch_export:` line still works). One service per source (named after the device model). *Configure* adds, edits and removes groups, sets device info and the broker password, and writes to the same YAML file (comments and `!secret` are kept). *Add service* adopts a source already in the file or appends a new broker to `sources:`. The password is stored in `secrets.yaml`; an existing `!secret` reference keeps its key. Removing a service removes its `sources:` entry (the main source stays in the file). Not editable in GUI: alias, host/port/username (edit the file).
+
+Not yet: alias/broker in GUI, writing back (commands), other domains, attributes, availability/heartbeat, tests.
