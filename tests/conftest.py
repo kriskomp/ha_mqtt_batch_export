@@ -13,12 +13,12 @@ from homeassistant.setup import async_setup_component
 FILE = "mqtt_batch_export.yaml"
 MAIN = """\
 # main source
-alias: mha
+alias: src
 device:
   model: HA Test  # shown in the UI
 broker:
   host: 192.0.2.1
-  username: mha
+  username: src
   password: !secret my_password
 groups:
   one:
@@ -132,7 +132,7 @@ def running() -> dict[str, FakeClient]:
     }
 
 
-async def add_entry(hass, alias="mha", yaml_line=False, **kwargs):
+async def add_entry(hass, alias="src", yaml_line=False, **kwargs):
     from pytest_homeassistant_custom_component.common import MockConfigEntry
 
     entry = MockConfigEntry(
