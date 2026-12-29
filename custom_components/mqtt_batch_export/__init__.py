@@ -12,13 +12,17 @@ from pathlib import Path
 import paho.mqtt.client as mqtt
 import voluptuous as vol
 
+from homeassistant.components.binary_sensor import BinarySensorDeviceClass
+from homeassistant.components.sensor import SensorDeviceClass
+from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import (
     EVENT_HOMEASSISTANT_STARTED,
     EVENT_HOMEASSISTANT_STOP,
+    STATE_OFF,
+    STATE_ON,
     STATE_UNAVAILABLE,
     STATE_UNKNOWN,
 )
-from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import CoreState, Event, HomeAssistant, callback
 from homeassistant.helpers import config_validation as cv, issue_registry as ir
 from homeassistant.helpers.event import (
@@ -36,7 +40,18 @@ _LOGGER = logging.getLogger(__name__)
 DOMAIN = "mqtt_batch_export"
 CONFIG_FILE = "mqtt_batch_export.yaml"
 CONFIG_SCHEMA = cv.empty_config_schema(DOMAIN)
-DOMAINS = ("sensor", "select", "input_number")  # all appear as read-only sensors on the receiver
+BINARY_DOMAINS = ("binary_sensor", "switch", "input_boolean")  # binary sensors on the receiver
+DOMAINS = (  # the others appear as sensors; everything is read-only there
+    "sensor",
+    "number",
+    "select",
+    "climate",
+    "input_number",
+    "input_select",
+    "input_text",
+    "input_datetime",
+    *BINARY_DOMAINS,
+)
 
 GROUP_SCHEMA = vol.Schema(
     {
@@ -623,15 +638,19 @@ class Exporter:
             if ent not in self.published:
                 self.published[ent] = None
                 self._save_published()
-            if ent not in self.disco:
-                self._announce(ent, st)
+            if ent not in self.disco or st.attributes.get("options"):
+                self._announce(ent, st)  # sent only if changed: a state must be among the options
             self._publish(f"{self.alias}/{ent}", st.state)
             self.sent[ent] = st.state
 
     def _config_topic(self, ent: str) -> str:
         domain, obj = ent.split(".", 1)
         node = f"{self.alias}_{obj}" if domain == "sensor" else f"{self.alias}_{domain}_{obj}"
-        return f"{self.prefix}/sensor/{node}/config"
+        return f"{self.prefix}/{self._component(domain)}/{node}/config"
+
+    @staticmethod
+    def _component(domain: str) -> str:
+        return "binary_sensor" if domain in BINARY_DOMAINS else "sensor"
 
     def _announce_status(self) -> None:
         """Connectivity sensor of this source; entities keep their last value when offline."""
@@ -659,21 +678,29 @@ class Exporter:
     def _announce(self, ent: str, st) -> None:
         a = st.attributes
         domain, obj = ent.split(".", 1)
+        component = self._component(domain)
         cfg = {
             "name": a.get("friendly_name") or ent,
             "unique_id": f"{self.alias}_{ent}",
-            "default_entity_id": f"sensor.{self.alias}_{obj}",
+            "default_entity_id": f"{component}.{self.alias}_{obj}",
             "state_topic": f"{self.alias}/{ent}",
             "device": self.device,
         }
-        for key in ("unit_of_measurement", "device_class", "state_class"):
-            if a.get(key):
-                cfg[key] = a[key]
-        if domain == "select" and a.get("options"):
-            cfg["device_class"] = "enum"
-            cfg["options"] = list(a["options"])
-        elif a.get("device_class") == "enum" and a.get("options"):
-            cfg["options"] = list(a["options"])
+        # a class unknown to the receiving domain (e.g. `outlet` of a switch) would be rejected
+        classes = BinarySensorDeviceClass if component == "binary_sensor" else SensorDeviceClass
+        if a.get("device_class") in list(classes):
+            cfg["device_class"] = a["device_class"]
+        if component == "binary_sensor":
+            cfg["payload_on"] = STATE_ON
+            cfg["payload_off"] = STATE_OFF
+        else:
+            for key in ("unit_of_measurement", "state_class"):
+                if a.get(key):
+                    cfg[key] = a[key]
+            if domain in ("select", "input_select") and a.get("options"):
+                cfg["device_class"] = "enum"
+            if cfg.get("device_class") == "enum" and a.get("options"):
+                cfg["options"] = list(a["options"])
         self._publish_config(ent, self._config_topic(ent), cfg)
 
     async def async_stop(self) -> None:

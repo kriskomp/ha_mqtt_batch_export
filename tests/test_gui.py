@@ -29,7 +29,7 @@ def diff(cfg) -> list[str]:
     return [ln for ln in lines if ln[:3] not in ("---", "+++") and ln[0] != "@"]
 
 
-BROKER = {"host": "192.0.2.1", "port": 1883, "username": "mha", "tls": False}
+BROKER = {"host": "192.0.2.1", "port": 1883, "username": "src", "tls": False}
 
 
 async def test_edit_group_changes_one_line(hass, cfg):
@@ -81,7 +81,7 @@ async def test_bad_url_is_not_saved_and_can_be_fixed(hass, cfg):
 
 @pytest.mark.parametrize(
     ("text", "reason"),
-    [("alias: [", "file_invalid"), (MAIN.replace("alias: mha", "alias: x"), "alias_missing")],
+    [("alias: [", "file_invalid"), (MAIN.replace("alias: src", "alias: x"), "alias_missing")],
 )
 async def test_unusable_file_ends_the_dialog(hass, cfg, text, reason):
     entry = await add_entry(hass)
@@ -96,7 +96,7 @@ async def test_change_password_keeps_the_secret_name(hass, cfg):
     assert result["type"] is FlowResultType.MENU
     assert diff(cfg) == []
     assert (cfg / "secrets.yaml").read_text() == SECRETS.replace("old", "n:#1")
-    assert running()["mha"].login == ("mha", "n:#1")
+    assert running()["src"].login == ("src", "n:#1")
 
 
 async def test_change_address_without_password(hass, cfg):
@@ -104,8 +104,8 @@ async def test_change_address_without_password(hass, cfg):
     await step(hass, entry, "broker", BROKER | {"host": "192.0.2.9", "port": 8883, "tls": True})
     assert sorted(diff(cfg)) == ["+  host: 192.0.2.9", "+  port: 8883", "+  tls: true", "-  host: 192.0.2.1"]
     assert (cfg / "secrets.yaml").read_text() == SECRETS
-    assert running()["mha"].host == "192.0.2.9"
-    assert running()["mha"].login == ("mha", "old")
+    assert running()["src"].host == "192.0.2.9"
+    assert running()["src"].login == ("src", "old")
 
 
 async def test_duplicate_key_in_secrets(hass, cfg):
@@ -133,7 +133,7 @@ NEW = {"alias": "b2", "host": "192.0.2.2", "port": 1883, "username": "u", "passw
 
 async def test_new_broker(hass, cfg):
     await add_entry(hass)
-    old = running()["mha"]
+    old = running()["src"]
     FakeClient.codes["192.0.2.2"] = None
     result = await new_broker(hass, NEW)
     assert result["errors"] == {"base": "cannot_connect"}
@@ -144,13 +144,13 @@ async def test_new_broker(hass, cfg):
     assert "+    password: !secret mqtt_batch_export_b2_password" in diff(cfg)
     assert all(ln.startswith("+") for ln in diff(cfg))
     assert "mqtt_batch_export_b2_password: p\n" in (cfg / "secrets.yaml").read_text()
-    assert running()["mha"] is old
+    assert running()["src"] is old
 
 
 @pytest.mark.parametrize(
     ("change", "errors"),
     [
-        ({"alias": "mha"}, {"alias": "alias_exists"}),
+        ({"alias": "src"}, {"alias": "alias_exists"}),
         ({"alias": "a__b"}, {"alias": "bad_alias"}),
         ({"password": ""}, {"password": "password_required"}),
     ],
@@ -181,8 +181,8 @@ async def test_adopt_source_from_file(hass, cfg):
     flow = hass.config_entries.flow
     result = await flow.async_init(DOMAIN, context={"source": SOURCE_USER})
     result = await flow.async_configure(result["flow_id"], {"next_step_id": "adopt"})
-    result = await flow.async_configure(result["flow_id"], {"alias": "mha"})
+    result = await flow.async_configure(result["flow_id"], {"alias": "src"})
     await hass.async_block_till_done()
     assert result["title"] == "HA Test"
-    assert set(running()) == {"mha"}
+    assert set(running()) == {"src"}
     assert diff(cfg) == []

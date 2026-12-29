@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026.12.29.1
+Topics, names and values of entities exported so far are unchanged.
+- More entity types: `number`, `climate`, `input_select`, `input_text`, `input_datetime` (sensors on the receiving HA), `binary_sensor`, `switch`, `input_boolean` (binary sensors). Read-only, state only.
+- A new option of a `select` is announced before the state that uses it.
+- README: list of supported types, neutral examples.
+
 ## 2026.12.23.8
 Topics, names and values of exported entities are unchanged.
 - Less traffic: editing groups or device info keeps the connection and sends only what is new; after a lost connection only changed values are sent (everything if the broker has lost its data).
